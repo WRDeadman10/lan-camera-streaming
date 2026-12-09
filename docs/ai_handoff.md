@@ -49,7 +49,7 @@ The project is feature-complete across all 16 proposed ecosystem phases and veri
 | Comprehensive UX Audit & Polish (ADR-048) | **Delivered**: Dual overlay error alert routing with shake animation, Enter key submission, connecting/starting loading states, universal toast system, shutter flash effect, backdrop/Escape modal dismissal, accessible :focus-visible rings, 36px mobile HUD touch targets; 254/254 tests passing |
 | Automated tests | 254/254 pass (`node --test`) |
 
-Version: `package.json` is 1.0.36.
+Version: `package.json` is 1.0.45.
 
 ## Read before implementation
 
