@@ -199,7 +199,7 @@ export function loadConfig(env = process.env) {
   const enableRtsp = parseBool(env.ENABLE_RTSP, true);
   const rtspPort = parseInteger(env.RTSP_PORT, 8554, 1, 65535);
   const rtspHost = parseString(env.RTSP_HOST, '0.0.0.0');
-  const enableVcamShmBridge = parseBool(env.ENABLE_VCAM_SHM_BRIDGE, false);
+  const enableVcamShmBridge = parseBool(env.ENABLE_VCAM_SHM_BRIDGE, process.platform === 'win32');
   const vcamShmPort = parseInteger(env.VCAM_SHM_PORT, 7779, 1, 65535);
   const vcamShmHost = parseString(env.VCAM_SHM_HOST, '127.0.0.1');
   const controlHelperHost = parseString(env.CONTROL_HELPER_HOST, '127.0.0.1');

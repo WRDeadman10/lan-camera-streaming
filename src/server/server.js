@@ -4,6 +4,7 @@
  */
 
 import express from 'express';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -104,6 +105,8 @@ export function createServer(config, logger) {
 
   // Health check endpoint
   app.get('/health', (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
     res.status(200).json({
       status: 'ok',
       version: getAppVersion(),
@@ -256,7 +259,43 @@ export function createServer(config, logger) {
     } catch {}
   });
 
+  let lastBridgeSpawnAttempt = 0;
+  function ensureVcamBridgeDaemon() {
+    if (process.platform !== 'win32') return;
+    const now = Date.now();
+    if (now - lastBridgeSpawnAttempt < 10000) return;
+    lastBridgeSpawnAttempt = now;
+
+    const candidates = [
+      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'LanCamera', 'lancam-setup.exe'),
+      path.resolve(__dirname, '../../vcam/build/lancam-setup.exe')
+    ];
+    for (const exePath of candidates) {
+      if (fs.existsSync(exePath)) {
+        try {
+          const child = spawn(exePath, ['--bridge'], {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true
+          });
+          child.unref();
+        } catch {}
+        break;
+      }
+    }
+  }
+
+  app.options('/api/vcam/bridge-frame', (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Access-Pin');
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
+    res.status(204).end();
+  });
+
   app.post('/api/vcam/bridge-frame', express.raw({ type: ['image/jpeg', 'application/octet-stream'], limit: '5mb' }), (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
     const pin = req.query.pin || req.headers['x-access-pin'];
     if (config.accessPin && pin !== config.accessPin) {
       res.status(401).send('Unauthorized: Invalid PIN');
@@ -275,14 +314,20 @@ export function createServer(config, logger) {
 
     if (roomId) {
       activeVcamBridges.set(roomId, Date.now());
-      if (format === 'raw' && vcamShmBridge.isConnected()) {
-        vcamShmBridge.sendFrame(width, height, body);
-      }
-      if (config.mjpegStreamer) {
-        config.mjpegStreamer.broadcastFrame(roomId, body);
-      }
-      if (config.rtspServer) {
-        config.rtspServer.broadcastFrame(roomId, body);
+      if (format === 'raw') {
+        if (!vcamShmBridge.isConnected()) {
+          ensureVcamBridgeDaemon();
+          vcamShmBridge.connect();
+        } else {
+          vcamShmBridge.sendFrame(width, height, body);
+        }
+      } else {
+        if (config.mjpegStreamer) {
+          config.mjpegStreamer.broadcastFrame(roomId, body);
+        }
+        if (config.rtspServer) {
+          config.rtspServer.broadcastFrame(roomId, body);
+        }
       }
     }
 

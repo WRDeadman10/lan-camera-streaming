@@ -100,16 +100,14 @@ Version: `package.json` is 1.0.36.
   - Verified embedded asset generation with 23 embedded files (`npm run build:assets`).
 - **Not verified:** Live manual end-to-end chat across two physical devices on separate Wi-Fi networks.
 
-## Modified files (last iteration, 2026-10-21)
+## Modified files (last iteration, 2026-12-09)
 
-- `src/public/viewer.html`: Added `#overlayErrorAlert` and `#overlayAdvancedSection` into `#overlayJoinForm`; hidden `#viewerSidebarPane` and `#joinCard` by default while inactive.
-- `src/public/js/viewer.js`: Added `showViewerError` and `clearViewerError` updating inline overlay errors; dynamically displayed `#viewerSidebarPane` only when streaming; synced advanced settings in `syncOverlayInputs`.
-- `src/public/sender.html`: Hidden `#senderVideoHud` by default while inactive.
-- `src/public/js/sender.js`: Showed `#senderVideoHud` on stream start and hid on stop; hid labelled `#btnToggleFacing` while live to eliminate Flip Camera duplication.
-- `tests/ux-improvements.test.js`: Added 2 unit tests verifying single viewer join form isolation, inactive sender HUD suppression, and Flip Camera deduplication (254/254 passing).
-- `docs/decisions.md`: Added ADR-046.
-- `docs/tasks.md`: Added and marked complete P4.20.
-- `docs/roadmap.md`: Added Phase 24 [Completed].
-- `docs/architecture.md`: Added Section 24.
-- `docs/project-overview.md`: Added Single Shared Join Form summary.
-- `docs/ai_handoff.md`: Updated test count (254/254) and handoff log.
+- `vcam/include/mjpeg_decoder.h`: Added `WINHTTP_FLAG_SECURE` when `port == 443` in `MjpegDecoder::StreamWorker` so HTTPS MJPEG streams (e.g. via `https://lan.shares.zrok.io`) decode instead of failing TLS and delivering pure black frames.
+- `vcam/include/shm_bridge.h`: Upgraded `LanCamShmReader` and `LanCamShmWriter` to use a cross-session file-backed memory map (`%ProgramData%\LanCamera\vcam_shm.bin`) with a lock-free seqlock (`sequence` + 3s timestamp freshness), allowing `LocalService` Frame Server (`LanCamMfSource.dll`) and user-session DirectShow (`LanCamFilter.dll`) to read raw frames without MJPEG.
+- `vcam/src/lancam_setup.cpp`: Updated `RunShmBridgeServer()` with `Local\LanCamBridgeDaemonMutex`, RGBA32 -> BGR24 conversion for browser `getImageData()` frames, and `EnsureBridgeRunning()` on `lancam://` deeplink invocation.
+- `vcam/src/lancam_mfsource.cpp`: Wired `LanCamShmReader` into `LanCamMfStream::PacingLoop()` to prioritize raw shared-memory frames over `MjpegDecoder` (2s fallback).
+- `src/server/server.js`: Added CORS + `Access-Control-Allow-Private-Network: true` on `/health` and `/api/vcam/bridge-frame` (plus `OPTIONS` preflight); auto-spawns `lancam-setup.exe --bridge` on `format=raw` if disconnected; skips MJPEG/RTSP broadcast for raw frames.
+- `src/public/js/viewer.js`: Added `resolveLocalVcamOrigin()` to send raw RGBA WebRTC frames directly to `http://127.0.0.1:<port>/api/vcam/bridge-frame?format=raw` when on the host PC (bypassing JPEG and zrok), falling back to JPEG/MJPEG only on remote PCs; updated `btnSetWebcam` PIN fallback to `rememberedPin || '123456'`.
+- Rebuilt `vcam` (`dist/lan-camera-setupv1.0.39.exe`, `vcam/build/LanCamFilter.dll`, `vcam/build/LanCamMfSource.dll`, `vcam/build/lancam-setup.exe`) and `src/server/embedded-assets.js`.
+
+Next recommended task: Install `dist/lan-camera-setupv1.0.39.exe`, restart the Node server and Windows Camera app, click "Set as camera" in the viewer, and verify `mfsource.log` reports `first live frame (shm)` with low-latency video.

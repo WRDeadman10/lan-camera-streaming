@@ -32,6 +32,7 @@ export class VcamShmBridge {
       this.socket = new net.Socket();
 
       this.socket.connect(this.port, this.host, () => {
+        this.socket.setNoDelay(true);
         this.connected = true;
         this.logger.info(`Connected to Virtual Camera SHM Bridge daemon on ${this.host}:${this.port}`);
       });
@@ -74,13 +75,13 @@ export class VcamShmBridge {
     }
 
     try {
-      const header = Buffer.allocUnsafe(12);
-      header.writeUInt32LE(width, 0);
-      header.writeUInt32LE(height, 4);
-      header.writeUInt32LE(rgbBuffer.length, 8);
+      const packet = Buffer.allocUnsafe(12 + rgbBuffer.length);
+      packet.writeUInt32LE(width, 0);
+      packet.writeUInt32LE(height, 4);
+      packet.writeUInt32LE(rgbBuffer.length, 8);
+      rgbBuffer.copy(packet, 12);
 
-      this.socket.write(header);
-      this.socket.write(rgbBuffer);
+      this.socket.write(packet);
       return true;
     } catch (err) {
       this.logger.warn(`Failed to write frame to SHM bridge: ${err.message}`);

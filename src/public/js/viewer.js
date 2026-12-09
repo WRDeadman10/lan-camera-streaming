@@ -310,15 +310,60 @@ setupPasswordToggle('btnTogglePin', 'accessPin');
 
 let isVcamPumping = false;
 let vcamPumpingInterval = null;
+let resolvedLocalVcamOrigin = undefined; // undefined = not probed yet, string = local origin, null = remote
 const vcamCanvas = document.createElement('canvas');
-const vcamCtx = vcamCanvas.getContext('2d');
+const vcamCtx = vcamCanvas.getContext('2d', { willReadFrequently: true });
+
+async function resolveLocalVcamOrigin() {
+  if (resolvedLocalVcamOrigin !== undefined) {
+    return resolvedLocalVcamOrigin;
+  }
+  if (isLocalHostname(window.location.hostname)) {
+    resolvedLocalVcamOrigin = window.location.origin;
+    return resolvedLocalVcamOrigin;
+  }
+  try {
+    const localOrigin = await fetchLocalServerOrigin();
+    if (localOrigin) {
+      const parsed = new URL(localOrigin);
+      const candidates = [localOrigin, `${parsed.protocol}//127.0.0.1:${parsed.port}`];
+      for (const candidate of candidates) {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 1500) : null;
+        try {
+          const res = await fetch(`${candidate}/health`, controller ? { signal: controller.signal } : undefined);
+          if (res.ok) {
+            resolvedLocalVcamOrigin = candidate;
+            return resolvedLocalVcamOrigin;
+          }
+        } catch {
+          // Try next local candidate
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+    }
+  } catch {}
+  resolvedLocalVcamOrigin = null;
+  return null;
+}
+
+function getScaledVcamDimensions(srcW, srcH) {
+  const maxW = 1280;
+  const maxH = 720;
+  const scale = Math.min(1, maxW / srcW, maxH / srcH);
+  const w = Math.max(2, Math.floor(srcW * scale) & ~1);
+  const h = Math.max(2, Math.floor(srcH * scale) & ~1);
+  return { w, h };
+}
 
 function pumpVcamFrame() {
   if (isVcamPumping) return;
   if (!remoteVideo || remoteVideo.readyState < 2 || remoteVideo.paused || remoteVideo.ended) return;
 
-  const w = remoteVideo.videoWidth || 1280;
-  const h = remoteVideo.videoHeight || 720;
+  const srcW = remoteVideo.videoWidth || 1280;
+  const srcH = remoteVideo.videoHeight || 720;
+  const { w, h } = getScaledVcamDimensions(srcW, srcH);
   if (vcamCanvas.width !== w || vcamCanvas.height !== h) {
     vcamCanvas.width = w;
     vcamCanvas.height = h;
@@ -326,14 +371,34 @@ function pumpVcamFrame() {
 
   isVcamPumping = true;
   vcamCtx.drawImage(remoteVideo, 0, 0, w, h);
+
+  const roomId = currentRoomId || (roomIdInput && roomIdInput.value.trim());
+  const pin = (accessPinInput && accessPinInput.value.trim()) || rememberedPin || '123456';
+
+  if (resolvedLocalVcamOrigin) {
+    try {
+      const imageData = vcamCtx.getImageData(0, 0, w, h);
+      fetch(`${resolvedLocalVcamOrigin}/api/vcam/bridge-frame?room=${encodeURIComponent(roomId)}&pin=${encodeURIComponent(pin)}&format=raw&w=${w}&h=${h}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: imageData.data.buffer
+      })
+        .catch(() => {})
+        .finally(() => {
+          isVcamPumping = false;
+        });
+      return;
+    } catch {
+      // Fall back to JPEG if getImageData fails
+    }
+  }
+
   vcamCanvas.toBlob((blob) => {
     if (!blob) {
       isVcamPumping = false;
       return;
     }
 
-    const roomId = currentRoomId || (roomIdInput && roomIdInput.value.trim());
-    const pin = (accessPinInput && accessPinInput.value.trim()) || rememberedPin || '123456';
     fetch(`/api/vcam/bridge-frame?room=${encodeURIComponent(roomId)}&pin=${encodeURIComponent(pin)}&w=${w}&h=${h}`, {
       method: 'POST',
       headers: { 'Content-Type': 'image/jpeg' },
@@ -348,26 +413,38 @@ function pumpVcamFrame() {
 
 function startVcamFramePump() {
   if (vcamPumpingInterval) return;
+  if (resolvedLocalVcamOrigin === undefined) {
+    resolveLocalVcamOrigin().catch(() => {});
+  }
   vcamPumpingInterval = setInterval(pumpVcamFrame, 33); // ~30 FPS with backpressure
 }
 
 if (btnSetWebcam) {
-  btnSetWebcam.addEventListener('click', () => {
+  btnSetWebcam.addEventListener('click', async () => {
     const roomId = currentRoomId || (roomIdInput && roomIdInput.value.trim());
-    const pin = accessPinInput ? accessPinInput.value.trim() : '123456';
-    const host = window.location.hostname || '127.0.0.1';
-    const port = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
+    const pin = (accessPinInput && accessPinInput.value.trim()) || rememberedPin || '123456';
 
     if (!roomId) {
       showViewerError('Please join or enter a Room ID first.');
       return;
     }
 
-    // Start lightweight local WebRTC frame bridge pump
+    const localOrigin = await resolveLocalVcamOrigin();
+    let host = window.location.hostname || '127.0.0.1';
+    let port = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
+    if (localOrigin) {
+      try {
+        const parsed = new URL(localOrigin);
+        host = parsed.hostname;
+        port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+      } catch {}
+    }
+
+    // Start local WebRTC frame bridge pump (raw SHM when local, MJPEG fallback when remote)
     startVcamFramePump();
 
     const deeplink = `lancam://stream?room=${encodeURIComponent(roomId)}&pin=${encodeURIComponent(pin)}&host=${encodeURIComponent(host)}&port=${encodeURIComponent(port)}`;
-    logDiagnostic(`[VCAM] Triggering DirectShow WebRTC webcam deeplink: ${deeplink}`, 'INFO');
+    logDiagnostic(`[VCAM] Triggering webcam deeplink (${localOrigin ? 'raw SHM' : 'MJPEG'}): ${deeplink}`, 'INFO');
 
     // Trigger deeplink via hidden iframe so the main page never unloads or disconnects WebRTC
     let hiddenIframe = document.getElementById('lancam-deeplink-frame');
