@@ -266,3 +266,12 @@ test('RemoteControlManager — Sender Disconnect Terminates Control Session', ()
     }
   }
 });
+
+test('setSessionPin lets a headless sender fix the session PIN used for lease requests', () => {
+  const manager = new RemoteControlManager();
+  manager.setControlEnabled('room-native', true);
+  assert.equal(manager.setSessionPin('room-native', '12'), null);
+  assert.equal(manager.setSessionPin('room-native', 'roompin1'), 'roompin1');
+  const granted = manager.requestLease('room-native', 'viewer-1', 'roompin1', { clientIp: '10.0.0.9' });
+  assert.equal(granted.success, true);
+});

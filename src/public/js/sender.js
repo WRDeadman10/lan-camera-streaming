@@ -4,7 +4,7 @@
  * and WebRTC peer connection to viewer.
  */
 
-import { showError, clearError, showInfo, clearInfo, updateStatus, logDiagnostic, parseCandidateSummary, setupDiagnosticsControls, setPathIndicator, describePath, isLocalHostname, fetchLocalServerOrigin, updateVitals, captureFrameSnapshot, copyTextToClipboard, setupCollapsibleDrawer, setupPasswordToggle, StreamRecorder, WakeLockController, StreamTransformController, parseUrlStreamParams, buildShareUrl } from './ui-utils.js';
+import { showError, clearError, showInfo, clearInfo, showToast, updateStatus, logDiagnostic, parseCandidateSummary, setupDiagnosticsControls, setPathIndicator, describePath, isLocalHostname, fetchLocalServerOrigin, updateVitals, captureFrameSnapshot, copyTextToClipboard, setupCollapsibleDrawer, setupPasswordToggle, StreamRecorder, WakeLockController, StreamTransformController, parseUrlStreamParams, buildShareUrl } from './ui-utils.js';
 import { CameraManager } from './camera-manager.js';
 import { WebRtcPeer } from './webrtc-peer.js';
 import { BatteryMonitor } from './battery-monitor.js';
@@ -333,6 +333,9 @@ const btnLaunchControlHelper = document.getElementById('btnLaunchControlHelper')
 const btnDownloadControlHelper = document.getElementById('btnDownloadControlHelper');
 const controlHelperRunningIndicator = document.getElementById('controlHelperRunningIndicator');
 const controlHelperRunningText = document.getElementById('controlHelperRunningText');
+const nativeHostControls = document.getElementById('nativeHostControls');
+const btnNativeScreenService = document.getElementById('btnNativeScreenService');
+const btnDisconnectRdp = document.getElementById('btnDisconnectRdp');
 
 const passwordModal = document.getElementById('passwordModal');
 const btnClosePasswordModal = document.getElementById('btnClosePasswordModal');
@@ -380,6 +383,13 @@ function updateSourceInputsVisibility() {
     if (focusModeGroup) { focusModeGroup.style.display = 'block'; }
     if (resolutionGroup) { resolutionGroup.style.display = 'block'; }
     if (resolutionLabel) { resolutionLabel.textContent = 'Quality / Resolution'; }
+  }
+}
+
+// Default to Screen Share on Windows desktops; keep Webcam on mobile/other OS
+if (sourceSelect && typeof isWindowsPlatform === 'function' && isWindowsPlatform()) {
+  if (sourceSelect.querySelector('option[value="screen"]')) {
+    sourceSelect.value = 'screen';
   }
 }
 
@@ -449,10 +459,46 @@ if (cameraResolutionSelect) {
 }
 
 // Native Remote Desktop Control Helper Client (runs on System X)
-const HELPER_PORT = 8765;
-const HELPER_HEALTH_URL = `http://127.0.0.1:${HELPER_PORT}/health`;
-const HELPER_WS_URL = `ws://127.0.0.1:${HELPER_PORT}`;
-const HELPER_INPUT_URL = `http://127.0.0.1:${HELPER_PORT}/input`;
+let helperPort = 8765;
+function isLocalhostOrigin() {
+  const h = window.location.hostname;
+  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+}
+function getHelperHttpUrl(path) {
+  if (!isLocalhostOrigin()) {
+    return `/api/helper${path}`;
+  }
+  return `http://127.0.0.1:${helperPort}${path}`;
+}
+function getHelperHeaders(includeJson = true) {
+  const headers = {};
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (!isLocalhostOrigin()) {
+    const pin = (typeof accessPinInput !== 'undefined' && accessPinInput && accessPinInput.value.trim()) || (typeof activePin !== 'undefined' && activePin) || '123456';
+    headers['X-Access-Pin'] = pin;
+  }
+  return headers;
+}
+function getHelperWsUrl() {
+  return `ws://127.0.0.1:${helperPort}`;
+}
+async function syncHelperPortFromServer() {
+  if (!isLocalhostOrigin()) {
+    return;
+  }
+  try {
+    const res = await fetch('/api/helper-info', { method: 'GET' });
+    if (res.ok) {
+      const info = await res.json().catch(() => ({}));
+      if (info && typeof info.port === 'number' && info.port > 0 && info.port <= 65535) {
+        helperPort = info.port;
+      }
+    }
+  } catch {}
+}
+let nativeScreenServiceRunning = false;
 
 let helperWs = null;
 let helperDetected = false;
@@ -495,6 +541,9 @@ function updateHelperUIState(isRunning) {
     if (controlHelperRunningIndicator) {
       controlHelperRunningIndicator.style.display = 'none';
     }
+    if (nativeHostControls) {
+      nativeHostControls.style.display = 'none';
+    }
     return;
   }
 
@@ -505,6 +554,9 @@ function updateHelperUIState(isRunning) {
     if (controlHelperRunningIndicator) {
       controlHelperRunningIndicator.style.display = 'inline-flex';
     }
+    if (nativeHostControls) {
+      nativeHostControls.style.display = 'flex';
+    }
   } else {
     if (controlHelperAlert) {
       controlHelperAlert.style.display = 'block';
@@ -512,21 +564,33 @@ function updateHelperUIState(isRunning) {
     if (controlHelperRunningIndicator) {
       controlHelperRunningIndicator.style.display = 'none';
     }
+    if (nativeHostControls) {
+      nativeHostControls.style.display = 'none';
+    }
   }
 }
 
 async function checkControlHelperRunning() {
+  await syncHelperPortFromServer();
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1200);
-    const res = await fetch(HELPER_HEALTH_URL, {
+    const res = await fetch(getHelperHttpUrl('/health'), {
       method: 'GET',
-      mode: 'cors',
+      mode: isLocalhostOrigin() ? 'cors' : 'same-origin',
       signal: controller.signal
     });
     clearTimeout(timer);
     if (res.ok) {
       const data = await res.json().catch(() => ({}));
+      if (data && data.nativeStream) {
+        nativeScreenServiceRunning = Boolean(data.nativeStream.running && (data.nativeStream.roomJoined || data.nativeStream.owner === 'other'));
+        if (btnNativeScreenService) {
+          btnNativeScreenService.textContent = nativeScreenServiceRunning
+            ? '⏹ Stop Background Screen Service'
+            : '▶ Start Background Screen Service';
+        }
+      }
       return Boolean(data && data.status === 'ok');
     }
     return false;
@@ -536,11 +600,14 @@ async function checkControlHelperRunning() {
 }
 
 function connectHelperWebSocket() {
+  if (!isLocalhostOrigin()) {
+    return;
+  }
   if (helperWs && (helperWs.readyState === WebSocket.OPEN || helperWs.readyState === WebSocket.CONNECTING)) {
     return;
   }
   try {
-    helperWs = new WebSocket(HELPER_WS_URL);
+    helperWs = new WebSocket(getHelperWsUrl());
     helperWs.onopen = () => {
       logDiagnostic('[CONTROL-HELPER] Connected to local helper via WebSocket.', 'INFO');
       updateHelperUIState(true);
@@ -599,12 +666,24 @@ async function probeControlHelper(autoLaunch = false) {
   updateHelperUIState(false);
 }
 
+let helperHttpQueue = Promise.resolve();
+let pendingHttpMouseMove = null;
+
+function flushHttpInput(inputEvent) {
+  return fetch(getHelperHttpUrl('/input'), {
+    method: 'POST',
+    headers: getHelperHeaders(true),
+    body: JSON.stringify(inputEvent),
+    mode: isLocalhostOrigin() ? 'cors' : 'same-origin'
+  }).catch(() => {});
+}
+
 function forwardInputToLocalHelper(inputEvent) {
   if (!inputEvent || !controlToggle || !controlToggle.checked) {
     return;
   }
 
-  // Fast path: local WebSocket
+  // Fast path: local WebSocket (strictly ordered)
   if (helperWs && helperWs.readyState === WebSocket.OPEN) {
     try {
       helperWs.send(JSON.stringify(inputEvent));
@@ -614,17 +693,28 @@ function forwardInputToLocalHelper(inputEvent) {
     }
   }
 
-  // Fallback path: local HTTP POST
-  fetch(HELPER_INPUT_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(inputEvent),
-    mode: 'cors'
-  }).catch(() => {
-    if (!helperDetected) {
-      probeControlHelper(true);
+  // Fast path 2: already-open Socket.IO WebSocket (avoids per-event HTTPS POST round-trips over zrok)
+  if (socket && socket.connected && hasJoinedRoom) {
+    socket.emit('control:local-input', inputEvent);
+    return;
+  }
+
+  // Fallback path: strictly ordered FIFO queue over HTTP POST (coalescing redundant mouse_move)
+  if (inputEvent.type === 'mouse_move') {
+    const alreadyScheduled = pendingHttpMouseMove !== null;
+    pendingHttpMouseMove = inputEvent;
+    if (alreadyScheduled) {
+      return;
     }
-  });
+    helperHttpQueue = helperHttpQueue.then(() => {
+      const latest = pendingHttpMouseMove;
+      pendingHttpMouseMove = null;
+      return latest ? flushHttpInput(latest) : undefined;
+    });
+    return;
+  }
+
+  helperHttpQueue = helperHttpQueue.then(() => flushHttpInput(inputEvent));
 }
 
 function updateControlUIState(data = {}) {
@@ -735,6 +825,131 @@ function setupRemoteControlHandlers() {
       probeControlHelper(false);
       setTimeout(() => probeControlHelper(false), 1200);
       setTimeout(() => probeControlHelper(false), 2500);
+    });
+  }
+
+function buildIceUrlsForHelper(iceServers) {
+  if (!Array.isArray(iceServers)) return [];
+  const out = [];
+  for (const entry of iceServers) {
+    if (!entry || !entry.urls) continue;
+    const urls = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+    for (const rawUrl of urls) {
+      if (typeof rawUrl !== 'string') continue;
+      if ((rawUrl.startsWith('turn:') || rawUrl.startsWith('turns:')) && entry.username && entry.credential) {
+        const schemeEnd = rawUrl.indexOf(':') + 1;
+        const user = encodeURIComponent(entry.username);
+        const pass = encodeURIComponent(entry.credential);
+        out.push(`${rawUrl.slice(0, schemeEnd)}${user}:${pass}@${rawUrl.slice(schemeEnd)}`);
+      } else {
+        out.push(rawUrl);
+      }
+    }
+  }
+  return out;
+}
+
+  if (btnNativeScreenService) {
+    btnNativeScreenService.addEventListener('click', async () => {
+      try {
+        if (nativeScreenServiceRunning) {
+          const res = await fetch(getHelperHttpUrl('/screen/stop'), {
+            method: 'POST',
+            headers: getHelperHeaders(false),
+            mode: isLocalhostOrigin() ? 'cors' : 'same-origin'
+          });
+          if (res.ok) {
+            nativeScreenServiceRunning = false;
+            btnNativeScreenService.textContent = '▶ Start Background Screen Service';
+            showToast('Background Screen Service stopped.', 'info');
+          }
+        } else {
+          const roomId = (roomIdInput && roomIdInput.value.trim()) || 'desktop-host';
+          const pin = (accessPinInput && accessPinInput.value.trim()) || activePin || '123456';
+          const iceUrls = buildIceUrlsForHelper(cachedIceServers);
+          const res = await fetch(getHelperHttpUrl('/screen/start'), {
+            method: 'POST',
+            mode: isLocalhostOrigin() ? 'cors' : 'same-origin',
+            headers: getHelperHeaders(true),
+            body: JSON.stringify({
+              serverUrl: window.location.origin,
+              roomId,
+              pin,
+              iceUrls,
+              fps: 30,
+              bitrateBps: 4000000,
+              autoStart: true
+            })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.success) {
+            nativeScreenServiceRunning = true;
+            btnNativeScreenService.textContent = '⏹ Stop Background Screen Service';
+            showToast(`Background Screen Service streaming room "${roomId}".`, 'success');
+          } else {
+            showToast('Failed to start Background Screen Service.', 'error');
+          }
+        }
+      } catch (err) {
+        showToast(`Helper error: ${err.message}`, 'error');
+      }
+    });
+  }
+
+  if (btnDisconnectRdp) {
+    btnDisconnectRdp.addEventListener('click', async () => {
+      try {
+        // Persist native Background Screen Service config (autoStart: true) BEFORE tscon runs,
+        // so the Console session worker starts streaming cleanly once RDP transfers to Console.
+        if (isStreamingActive() && sourceSelect && sourceSelect.value === 'screen') {
+          // Always refresh host-stream.json (even if the helper reports "running"): a stale config from an earlier
+          // session (old tunnel URL) otherwise keeps the native sender stuck on a dead server address.
+          const roomId = (roomIdInput && roomIdInput.value.trim()) || currentRoomId || 'desktop-host';
+          const pin = (accessPinInput && accessPinInput.value.trim()) || activePin || '123456';
+          const iceUrls = buildIceUrlsForHelper(cachedIceServers);
+          const prepRes = await fetch(getHelperHttpUrl('/screen/prepare'), {
+            method: 'POST',
+            mode: isLocalhostOrigin() ? 'cors' : 'same-origin',
+            headers: getHelperHeaders(true),
+            body: JSON.stringify({
+              serverUrl: window.location.origin,
+              roomId,
+              pin,
+              iceUrls,
+              fps: 30,
+              bitrateBps: 4000000,
+              autoStart: true
+            })
+          });
+          const prepData = await prepRes.json().catch(() => ({}));
+          if (!prepRes.ok || !prepData.success) {
+            // Never drop the RDP session while nothing is able to keep the stream alive afterwards.
+            showToast('Could not hand the stream to the native screen service. RDP session left connected.', 'error');
+            return;
+          }
+          nativeScreenServiceRunning = true;
+          if (btnNativeScreenService) {
+            btnNativeScreenService.textContent = '⏹ Stop Background Screen Service';
+          }
+          // The native sender (started by the helper from the saved config) is refused while this page still holds
+          // the sender slot and retries every few seconds; leaving the room hands the slot over.
+          stopSession();
+          await new Promise((resolve) => setTimeout(resolve, 3500));
+        }
+        const res = await fetch(getHelperHttpUrl('/rdp/disconnect-to-console'), {
+          method: 'POST',
+          headers: getHelperHeaders(false),
+          mode: isLocalhostOrigin() ? 'cors' : 'same-origin'
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          showToast(data.message || 'RDP session transferred to console.', 'success');
+        } else {
+          showToast(data.message || 'Failed to disconnect RDP to console.', 'error');
+        }
+      } catch (err) {
+        showToast(`RDP transfer error: ${err.message}`, 'error');
+      }
     });
   }
 

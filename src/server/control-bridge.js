@@ -5,6 +5,10 @@
  */
 
 import net from 'node:net';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const DEFAULT_HELPER_PORT = 8765;
 
 export class ControlBridge {
   /**
@@ -16,7 +20,9 @@ export class ControlBridge {
    */
   constructor(options = {}) {
     this.host = options.host || '127.0.0.1';
-    this.port = typeof options.port === 'number' ? options.port : 8765;
+    this.port = typeof options.port === 'number' ? options.port : DEFAULT_HELPER_PORT;
+    // Dynamic discovery (helper-port.json) only replaces the default port; an explicitly configured port always wins.
+    this.useDynamicPort = this.port === DEFAULT_HELPER_PORT;
     this.authToken = options.authToken || '';
     this.logger = options.logger || console;
 
@@ -34,11 +40,37 @@ export class ControlBridge {
   }
 
   /**
+   * Resolve dynamic helper port from %ProgramData%\LanCamera\helper-port.json or %LOCALAPPDATA%\LanCamera\helper-port.json.
+   * @returns {number}
+   */
+  resolveDynamicPort() {
+    if (!this.useDynamicPort) {
+      return this.port;
+    }
+    const candidates = [
+      path.join(process.env.ProgramData || 'C:\\ProgramData', 'LanCamera', 'helper-port.json'),
+      path.join(process.env.LOCALAPPDATA || '', 'LanCamera', 'helper-port.json')
+    ];
+    for (const filePath of candidates) {
+      try {
+        if (filePath && fs.existsSync(filePath)) {
+          const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+          if (parsed && typeof parsed.port === 'number' && parsed.port > 0 && parsed.port <= 65535) {
+            return parsed.port;
+          }
+        }
+      } catch {}
+    }
+    return this.port;
+  }
+
+  /**
    * Connect to native helper.
    * @returns {Promise<boolean>}
    */
   connect() {
     this.isExplicitlyClosed = false;
+    this.port = this.resolveDynamicPort();
 
     return new Promise((resolve) => {
       if (this.socket && this.connected) {

@@ -221,6 +221,21 @@ export class RemoteControlManager {
   }
 
   /**
+   * Set an explicit session PIN (used by the headless native sender, which has no UI to display a random PIN).
+   * @param {string} roomId
+   * @param {string} pin 4-64 characters
+   * @returns {string|null} The stored PIN, or null when invalid.
+   */
+  setSessionPin(roomId, pin) {
+    if (typeof pin !== 'string' || pin.trim().length < 4 || pin.trim().length > 64) {
+      return null;
+    }
+    const room = this.getOrCreateRoom(roomId);
+    room.sessionPin = pin.trim();
+    return room.sessionPin;
+  }
+
+  /**
    * Get current session PIN for a room.
    * @param {string} roomId
    * @returns {string|null}

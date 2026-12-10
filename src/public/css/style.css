@@ -1952,6 +1952,36 @@ input:focus, select:focus {
   animation: pulse-control 2s infinite ease-in-out;
 }
 
+.keyboard-capture-pill {
+  align-items: center;
+  border: 1px solid var(--accent-amber);
+  background: rgba(245, 158, 11, 0.15);
+  color: var(--accent-amber);
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.keyboard-capture-pill:disabled {
+  cursor: default;
+}
+
+.keyboard-capture-pill[data-tone="ok"] {
+  border-color: var(--accent-emerald);
+  background: rgba(16, 185, 129, 0.2);
+  color: var(--accent-emerald);
+}
+
+.keyboard-capture-pill[data-tone="error"] {
+  border-color: var(--accent-red);
+  background: rgba(239, 68, 68, 0.15);
+  color: var(--accent-red);
+}
+
 @keyframes pulse-control {
   0%, 100% { box-shadow: 0 0 8px rgba(16, 185, 129, 0.2); }
   50% { box-shadow: 0 0 16px rgba(16, 185, 129, 0.45); }

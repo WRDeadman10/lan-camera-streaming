@@ -687,3 +687,27 @@ Decision: **ADR-025**.
 - [x] In style.css, add accessible :focus-visible outlines, toast styling, shutter flash animation, and refine mobile touch targets (36x36px).
 - [x] In index.html, migrate to ES module importing unified clipboard and version badge utilities from ui-utils.js.
 - [x] Verification & Regression Testing: 254/254 tests passing across 26 suites. Rebuilt embedded assets.
+
+### P4.23 — Native Windows Screen Service, DXGI + H.264 WebRTC Sender, Virtual Display Driver & RDP Console Transfer (ADR-049)
+- [x] Add `ServiceHost` (`--service`, `--install-service`, `--uninstall-service`, `--rdp-to-console`) in `remote-control-helper` to run `LanCamRemoteService` as `LocalSystem` in Session 0 and spawn `--worker` in the active console session.
+- [x] Add `ScreenCapturer` (DXGI Desktop Duplication with `SwitchToActiveInputDesktop()` for lock screen / UAC resilience) and `H264Encoder` (Windows Media Foundation H.264 MFT).
+- [x] Add `WebRtcSender` using `libdatachannel` (with statically linked `MbedTLS` + DTLS-SRTP) and `rtc::WebSocket` Socket.IO v4 client to stream Mode A P2P WebRTC video + `lancam-control` DataChannel without needing a browser open.
+- [x] Expose `/screen/status`, `/screen/start`, `/screen/stop`, and `/rdp/disconnect-to-console` on `LoopbackServer` (`127.0.0.1:8765`), plus `#btnNativeScreenService` and `#btnDisconnectRdp` in `sender.html` / `sender.js`.
+- [x] Elevate `control-helper.iss` (`PrivilegesRequired=admin` with explicit UAC error check), bundle `MttVDD` Virtual Display Driver (`pnputil /add-driver`), and install/start `LanCamRemoteService`.
+- [x] Build `remote-control-helper.exe` and `dist/control-helper-setup.exe`; verify `helper-tests.exe` passes 100% and rebuild `src/server/embedded-assets.js`.
+
+### P4.24 — Native Stream Survives "Disconnect RDP (Keep Screen)" + Receiver Keyboard Capture (ADR-050)
+- [x] Diagnose with a real Chrome viewer against an isolated native sender: DTLS handshake failed (`SSL - A message could not be parsed`) with MbedTLS 3.6.2 / libdatachannel 0.22.6, so no media ever flowed; upgraded to MbedTLS v3.6.8 + libdatachannel v0.25.0 and verified 1920x1080 H.264 decoding in Chrome.
+- [x] `WebRtcSender`: stream-ownership lock file (`native-stream.lock`, delete-on-close) so the interactive helper and the service worker never both stream; retry the room join every ~3s when the sender slot is busy; `SyncWithPersistedConfig()` applies `host-stream.json` (autoStart start/restart/stop) once a second; PLI keyframe handler; libdatachannel logging (`LANCAM_RTC_LOG`); richer `/screen/status` (`owner`, `openTracks`, `capturerReady`, `encoderReady`, `framesSent`).
+- [x] `main.cpp`: worker role (`--worker`) uses its own single-instance mutex (it was exiting as a duplicate of the interactive helper and being relaunched forever); config sync replaces the launch-time-only autostart.
+- [x] `ServiceHost`: keep the worker in its session while it stays active and debounce session switches (tscon keeps the session id); `RequestRdpTransfer()` broker so the unprivileged helper asks `LanCamRemoteService` (SYSTEM) to run `tscon`, and `/rdp/disconnect-to-console` now returns the real result instead of an unconditional success.
+- [x] `ScreenCapturer`: enumerate every DXGI adapter and create the device on the adapter that owns the chosen attached output (virtual monitor); log each failure cause once.
+- [x] `DataPaths.h` (`LANCAM_DATA_DIR` override for isolated runs), `JsonLite.h`, `HostStreamConfig.h`; unit tests for config parsing/comparison in `helper-tests.exe`.
+- [x] `server.js`: `/api/helper/rdp/disconnect-to-console` proxy waits up to 15s; `control-bridge.js`: dynamic helper port only replaces the default port (fixes the `ControlBridge` test regression).
+- [x] `sender.js`: `Disconnect RDP` now prepares the native service first, aborts (RDP stays connected) if that fails, then leaves the room and waits for the native sender to take over before `tscon`.
+- [x] Viewer: `keyboard-capture.js` (`KeyboardCaptureController`) + `#hudKeyboardPill`: auto-requests fullscreen on control grant, locks the keyboard in fullscreen, shows Locked / Go fullscreen / Unsupported (insecure origin) / Refused states, `beforeunload` guard as fallback; key listeners in capture phase. `tests/keyboard-capture.test.js` (9 tests).
+- [x] Rebuilt `remote-control-helper.exe`, `dist/control-helper-setup.exe`, `src/server/embedded-assets.js`; `helper-tests.exe` passes; `npm test` 261/265 (4 pre-existing failures: hard-coded `1.0.37` version assertions in 3 suites, `start.sh` CRLF in working tree).
+- [ ] Reinstall `dist/control-helper-setup.exe` (UAC) so `LanCamRemoteService` runs the new binary, then run the live RDP -> console check below.
+- [ ] Live check not possible from inside an RDP session: click `Disconnect RDP (Keep Screen)` from a second machine, confirm `/screen/status` shows `owner:"self"`, `openTracks>=1`, `framesSent` rising on the console session, and the viewer keeps playing.
+- [ ] Live check of Ctrl+W/Ctrl+T/Alt+Tab capture in fullscreen on a real desktop Chrome (the in-app preview pane could not enter fullscreen).
+- [ ] Fix stale test assertions (`1.0.37` in `server.test.js`, `phase-b-features.test.js`, `viewer-layout-reconnect.test.js`) by reading `package.json`.

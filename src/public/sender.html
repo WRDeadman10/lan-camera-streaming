@@ -426,6 +426,15 @@
                       <span id="controlHelperRunningText">Control Helper active on this PC</span>
                     </div>
 
+                    <div id="nativeHostControls" style="display: none; flex-wrap: wrap; gap: 6px; margin-top: 8px;">
+                      <button type="button" id="btnNativeScreenService" class="btn btn-secondary btn-sm" style="font-size: 0.76rem; padding: 5px 10px;">
+                        ▶ Start Background Screen Service
+                      </button>
+                      <button type="button" id="btnDisconnectRdp" class="btn btn-secondary btn-sm" style="font-size: 0.76rem; padding: 5px 10px;" title="Transfer active RDP session to console without locking screen">
+                        🖥 Disconnect RDP (Keep Screen)
+                      </button>
+                    </div>
+
                     <div style="display: flex; gap: 8px; margin-top: 8px;">
                       <button type="button" id="btnOpenPasswordModal" class="btn btn-secondary btn-sm flex-1" style="font-size: 0.8rem; padding: 6px 10px;">
                         Permanent Password

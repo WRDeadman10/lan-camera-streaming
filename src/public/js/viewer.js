@@ -11,6 +11,7 @@ import { ZoomController } from './zoom-controller.js';
 import { MobileRemoteController } from './mobile-control.js';
 import { getChatManager } from './chat.js';
 import { renderRoster } from './participants-roster.js';
+import { KeyboardCaptureController, KeyboardCaptureState, describeKeyboardCapture } from './keyboard-capture.js';
 
 let webrtcPeer = null;
 let socket = null;
@@ -1310,12 +1311,57 @@ btnFullscreen.addEventListener('click', () => {
   }
 });
 
+const hudKeyboardPill = document.getElementById('hudKeyboardPill');
+
+function renderKeyboardCaptureState(state) {
+  const info = describeKeyboardCapture(state);
+  if (hudKeyboardPill) {
+    hudKeyboardPill.style.display = info.label ? 'inline-flex' : 'none';
+    hudKeyboardPill.textContent = info.label;
+    hudKeyboardPill.title = info.title;
+    hudKeyboardPill.dataset.tone = info.tone;
+    hudKeyboardPill.disabled = !info.actionable;
+  }
+  if (state === KeyboardCaptureState.LOCKED) {
+    showInfo('Keyboard captured: Ctrl+W, Ctrl+T and Alt+Tab now go to the remote PC. Hold Esc to leave fullscreen.');
+  } else if (state === KeyboardCaptureState.UNSUPPORTED) {
+    logDiagnostic('[CONTROL] Keyboard Lock unavailable (needs Chrome/Edge on https or localhost); browser shortcuts such as Ctrl+W will still act on this browser.', 'WARN');
+  } else if (state === KeyboardCaptureState.FAILED) {
+    logDiagnostic('[CONTROL] Keyboard Lock was refused by the browser.', 'WARN');
+  }
+}
+
+const keyboardCapture = new KeyboardCaptureController({
+  navigatorObject: navigator,
+  documentObject: document,
+  windowObject: window,
+  onStateChange: renderKeyboardCaptureState
+});
+
+function syncKeyboardLock() {
+  return keyboardCapture.sync(isControlActive);
+}
+
+function enterFullscreenForKeyboardCapture() {
+  if (keyboardCapture.isFullscreen() || !videoWrapper || typeof videoWrapper.requestFullscreen !== 'function') {
+    return;
+  }
+  videoWrapper.requestFullscreen().catch((err) => {
+    logDiagnostic(`[CONTROL] Fullscreen for keyboard capture was refused: ${err.message}`, 'WARN');
+  });
+}
+
+if (hudKeyboardPill) {
+  hudKeyboardPill.addEventListener('click', enterFullscreenForKeyboardCapture);
+}
+
 function handleFullscreenChange() {
   const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
   document.body.classList.toggle('is-fullscreen', isFs);
   if (videoWrapper) {
     videoWrapper.classList.toggle('is-fullscreen', isFs);
   }
+  syncKeyboardLock();
 }
 
 document.addEventListener('fullscreenchange', handleFullscreenChange);
@@ -1653,6 +1699,13 @@ function submitControlRequest(credentialOverride = null) {
   }, (response) => {
     if (response && response.success) {
       isControlActive = true;
+      if (controlCredentialInput) {
+        controlCredentialInput.blur();
+      }
+      // Reserved shortcuts (Ctrl+W, Ctrl+T) are only delivered while fullscreen with Keyboard Lock; the lease
+      // answer arrives within the click's activation window, so fullscreen can still be requested here.
+      enterFullscreenForKeyboardCapture();
+      syncKeyboardLock();
       controlSessionToken = response.sessionToken;
       updateControlUIState();
       closeControlModal();
@@ -1682,6 +1735,7 @@ function releaseControl() {
 function releaseControlLocally() {
   if (isControlActive) {
     isControlActive = false;
+    syncKeyboardLock();
     controlSessionToken = null;
     sendControlInput({ type: 'release_all' });
     updateControlUIState();
@@ -1797,8 +1851,16 @@ function setupRemoteControlHandlers() {
       return false;
     };
 
+    let lastPointerMoveSentAt = 0;
+    let lastPointerMoveX = -1;
+    let lastPointerMoveY = -1;
+
     targetEl.addEventListener('pointermove', (e) => {
       if (!isControlActive || isTouchOrSynthetic(e)) {
+        return;
+      }
+      const now = performance.now();
+      if (now - lastPointerMoveSentAt < 16) {
         return;
       }
       const rect = targetEl.getBoundingClientRect();
@@ -1817,6 +1879,12 @@ function setupRemoteControlHandlers() {
         zoomState.panY
       );
       if (coords) {
+        if (Math.abs(coords.x - lastPointerMoveX) < 0.0005 && Math.abs(coords.y - lastPointerMoveY) < 0.0005) {
+          return;
+        }
+        lastPointerMoveSentAt = now;
+        lastPointerMoveX = coords.x;
+        lastPointerMoveY = coords.y;
         sendControlInput({
           type: 'mouse_move',
           x: coords.x,
@@ -1934,8 +2002,21 @@ function setupRemoteControlHandlers() {
   bindDesktopPointerControls(remoteVideo);
   bindDesktopPointerControls(remoteCanvas);
 
+  const MODIFIER_CODES = new Set([
+    'ControlLeft', 'ControlRight',
+    'AltLeft', 'AltRight',
+    'ShiftLeft', 'ShiftRight',
+    'MetaLeft', 'MetaRight'
+  ]);
+
+  // Capture phase so no other handler (chat, dialogs) can swallow a key meant for the remote PC.
   window.addEventListener('keydown', (e) => {
     if (!isControlActive) {
+      return;
+    }
+    if (e.repeat && MODIFIER_CODES.has(e.code)) {
+      e.preventDefault();
+      e.stopPropagation();
       return;
     }
     const targetTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
@@ -1943,15 +2024,16 @@ function setupRemoteControlHandlers() {
       return;
     }
 
-    if (e.code === 'Tab' || e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'PageUp' || e.code === 'PageDown' || e.code === 'Backspace' || e.code === 'Home' || e.code === 'End') {
+    if (e.ctrlKey || e.altKey || e.metaKey || e.code === 'Tab' || e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'PageUp' || e.code === 'PageDown' || e.code === 'Backspace' || e.code === 'Home' || e.code === 'End') {
       e.preventDefault();
+      e.stopPropagation();
     }
 
     sendControlInput({
       type: 'key_down',
       code: e.code
     });
-  });
+  }, true);
 
   window.addEventListener('keyup', (e) => {
     if (!isControlActive) {
@@ -1961,12 +2043,16 @@ function setupRemoteControlHandlers() {
     if (targetTag === 'input' || targetTag === 'textarea' || targetTag === 'select' || (document.activeElement && document.activeElement.isContentEditable)) {
       return;
     }
+    if (e.ctrlKey || e.altKey || e.metaKey) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
 
     sendControlInput({
       type: 'key_up',
       code: e.code
     });
-  });
+  }, true);
 
   window.addEventListener('blur', () => {
     if (isControlActive) {

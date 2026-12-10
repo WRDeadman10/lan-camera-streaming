@@ -658,7 +658,9 @@ export function setupSignaling(httpServer, config, logger) {
         const res = remoteControlManager.setControlEnabled(roomId, enabled);
         let sessionPin = null;
         if (enabled) {
-          sessionPin = remoteControlManager.getSessionPin(roomId) || remoteControlManager.generateSessionPin(roomId);
+          const requestedPin = typeof payload.sessionPin === 'string' ? payload.sessionPin : null;
+          sessionPin = (requestedPin && remoteControlManager.setSessionPin(roomId, requestedPin)) ||
+            remoteControlManager.getSessionPin(roomId) || remoteControlManager.generateSessionPin(roomId);
         }
 
         if (res.revokedControllerId) {
@@ -966,6 +968,30 @@ export function setupSignaling(httpServer, config, logger) {
         }
       } catch (err) {
         logger.error(`Error in control:input: ${err.message}`);
+      }
+    });
+
+    // Remote Desktop Control: Fast-path local helper input over already-open Socket.IO WebSocket
+    socket.on('control:local-input', (inputEvent) => {
+      try {
+        const membership = roomManager.getMembership(socket.id);
+        if (!membership || membership.role !== 'sender') {
+          return;
+        }
+        if (!inputEvent || typeof inputEvent !== 'object') {
+          return;
+        }
+        if (!controlBridge.isConnected()) {
+          controlBridge.connect().then((ok) => {
+            if (ok) {
+              controlBridge.sendInput(inputEvent);
+            }
+          }).catch(() => {});
+          return;
+        }
+        controlBridge.sendInput(inputEvent);
+      } catch (err) {
+        logger.error(`Error in control:local-input: ${err.message}`);
       }
     });
 

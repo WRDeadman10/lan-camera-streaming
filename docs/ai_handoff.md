@@ -1,6 +1,6 @@
 # LAN Camera Streaming — AI Handoff
 
-Last updated: 2026-10-21. Another agent may continue from this file tomorrow: read it, then the docs listed under "Read before implementation". The Windows virtual camera driver is a separate repository mounted as the `vcam/` submodule; its handoff is `vcam/docs/ai_handoff.md`.
+Last updated: 2026-12-10. Another agent may continue from this file tomorrow: read it, then the docs listed under "Read before implementation". The Windows virtual camera driver is a separate repository mounted as the `vcam/` submodule; its handoff is `vcam/docs/ai_handoff.md`.
 
 ## Current status
 
@@ -47,7 +47,8 @@ The project is feature-complete across all 16 proposed ecosystem phases and veri
 | Single Shared Join Form & Inactive Control Gating (ADR-046) | **Delivered**: Consolidated viewer join to single inline form in video overlay; hid inactive sidebar until joined; suppressed 9 inactive sender icon buttons; eliminated Flip Camera duplication between setup and HUD; 254/254 tests passing |
 | Abrupt Disconnect Overlay & Technical Diagnostics (ADR-047) | **Delivered**: Structured overlay on abrupt sender disconnects with bold plain-English reason, recovery guidance, collapsible technical bullet points (<details>), dynamic warning/error severity styling, and clean leave-room reset; 254/254 tests passing |
 | Comprehensive UX Audit & Polish (ADR-048) | **Delivered**: Dual overlay error alert routing with shake animation, Enter key submission, connecting/starting loading states, universal toast system, shutter flash effect, backdrop/Escape modal dismissal, accessible :focus-visible rings, 36px mobile HUD touch targets; 254/254 tests passing |
-| Automated tests | 254/254 pass (`node --test`) |
+| Native Screen Service stream hand-over + receiver keyboard capture (ADR-050) | **Fixed and verified against a real Chrome viewer** (isolated sender, 1920x1080 H.264): DTLS stack upgraded, single stream owner lock, config sync, join retry, SYSTEM-side `tscon` broker, DXGI multi-adapter capture, viewer Keyboard Lock + fullscreen indicator. Real `tscon` transfer and fullscreen Keyboard Lock in desktop Chrome **not** verified live |
+| Automated tests | `npm test` 261/265 (4 pre-existing: hard-coded `1.0.37` version in 3 suites, `start.sh` CRLF); `helper-tests.exe` passes |
 
 Version: `package.json` is 1.0.45.
 
@@ -100,14 +101,24 @@ Version: `package.json` is 1.0.45.
   - Verified embedded asset generation with 23 embedded files (`npm run build:assets`).
 - **Not verified:** Live manual end-to-end chat across two physical devices on separate Wi-Fi networks.
 
-## Modified files (last iteration, 2026-12-09)
+## Modified files (last iteration, 2026-12-10: ADR-050)
 
-- `vcam/include/mjpeg_decoder.h`: Added `WINHTTP_FLAG_SECURE` when `port == 443` in `MjpegDecoder::StreamWorker` so HTTPS MJPEG streams (e.g. via `https://lan.shares.zrok.io`) decode instead of failing TLS and delivering pure black frames.
-- `vcam/include/shm_bridge.h`: Upgraded `LanCamShmReader` and `LanCamShmWriter` to use a cross-session file-backed memory map (`%ProgramData%\LanCamera\vcam_shm.bin`) with a lock-free seqlock (`sequence` + 3s timestamp freshness), allowing `LocalService` Frame Server (`LanCamMfSource.dll`) and user-session DirectShow (`LanCamFilter.dll`) to read raw frames without MJPEG.
-- `vcam/src/lancam_setup.cpp`: Updated `RunShmBridgeServer()` with `Local\LanCamBridgeDaemonMutex`, RGBA32 -> BGR24 conversion for browser `getImageData()` frames, and `EnsureBridgeRunning()` on `lancam://` deeplink invocation.
-- `vcam/src/lancam_mfsource.cpp`: Wired `LanCamShmReader` into `LanCamMfStream::PacingLoop()` to prioritize raw shared-memory frames over `MjpegDecoder` (2s fallback).
-- `src/server/server.js`: Added CORS + `Access-Control-Allow-Private-Network: true` on `/health` and `/api/vcam/bridge-frame` (plus `OPTIONS` preflight); auto-spawns `lancam-setup.exe --bridge` on `format=raw` if disconnected; skips MJPEG/RTSP broadcast for raw frames.
-- `src/public/js/viewer.js`: Added `resolveLocalVcamOrigin()` to send raw RGBA WebRTC frames directly to `http://127.0.0.1:<port>/api/vcam/bridge-frame?format=raw` when on the host PC (bypassing JPEG and zrok), falling back to JPEG/MJPEG only on remote PCs; updated `btnSetWebcam` PIN fallback to `rememberedPin || '123456'`.
-- Rebuilt `vcam` (`dist/lan-camera-setupv1.0.39.exe`, `vcam/build/LanCamFilter.dll`, `vcam/build/LanCamMfSource.dll`, `vcam/build/lancam-setup.exe`) and `src/server/embedded-assets.js`.
+- `remote-control-helper/CMakeLists.txt`: MbedTLS v3.6.8, libdatachannel v0.25.0, new headers.
+- `remote-control-helper/include/DataPaths.h`, `JsonLite.h`, `HostStreamConfig.h` (new): data dir with `LANCAM_DATA_DIR` override, flat-JSON helpers, testable `host-stream.json` parsing.
+- `remote-control-helper/src/WebRtcSender.cpp` / `include/WebRtcSender.h`: ownership lock, `SyncWithPersistedConfig()`, join retry, reconnect, PLI handler, RTC logging, status fields.
+- `remote-control-helper/src/main.cpp`: worker mutex, 1s config sync instead of launch-time autostart.
+- `remote-control-helper/src/ServiceHost.cpp` / `include/ServiceHost.h`: session stickiness + debounce, SYSTEM `tscon` broker (`RequestRdpTransfer`, `ProcessRdpTransferRequest`).
+- `remote-control-helper/src/ScreenCapturer.cpp` / `include/ScreenCapturer.h`: all-adapter output selection, failure logging. `H264Encoder.h`: atomic keyframe flag.
+- `remote-control-helper/src/LoopbackServer.cpp`: real `/rdp/disconnect-to-console` result, `/screen/start` accepts "owned by other instance", data dir for `helper-port.json`.
+- `remote-control-helper/tests/test_main.cpp`: host-stream config tests (always-on `Check`, because `assert` is compiled out in Release).
+- `src/public/js/keyboard-capture.js` (new), `viewer.js`, `viewer.html`, `css/style.css`: keyboard capture controller + HUD indicator. `sender.js`: safer `Disconnect RDP` sequence.
+- `src/server/server.js` (15s proxy timeout for RDP transfer), `src/server/control-bridge.js` (dynamic port only replaces the default), `src/server/embedded-assets.js` (regenerated), `tests/keyboard-capture.test.js` (new).
+- Rebuilt `dist/control-helper-setup.exe`.
 
-Next recommended task: Install `dist/lan-camera-setupv1.0.39.exe`, restart the Node server and Windows Camera app, click "Set as camera" in the viewer, and verify `mfsource.log` reports `first live frame (shm)` with low-latency video.
+Earlier iteration (ADR-049): service host, DXGI capturer, H.264 encoder, native WebRTC sender, installer with MttVDD, sender page buttons.
+
+## How to test the native sender without touching the installed service
+
+Run a server on a spare port (a small script that calls `loadConfig`/`createServer`/`setupSignaling` with explicit values, because `.env` overrides environment variables), set `LANCAM_DATA_DIR` to a temp folder holding a `host-stream.json` (`serverUrl` `http://127.0.0.1:<port>`, `autoStart: true`), start `remote-control-helper.exe --port 18765 --no-auth` with `LANCAM_RTC_LOG=info`, open `/viewer?room=...&pin=...&autostart=1` in Chrome and read `GET http://127.0.0.1:18765/screen/status` (`owner`, `openTracks`, `framesSent`). Do not run `/rdp/disconnect-to-console` from inside the RDP session you are using: it ends that session.
+
+Next recommended task: reinstall `dist/control-helper-setup.exe` (UAC), then from a second machine start `/sender` screen share on the host, click `Disconnect RDP (Keep Screen)` and confirm the viewer keeps playing (`/screen/status` -> `owner:"self"`, `framesSent` rising); then verify Ctrl+W / Ctrl+T / Alt+Tab capture in fullscreen on desktop Chrome over `localhost` or the https tunnel. Fix the three hard-coded `1.0.37` test assertions.

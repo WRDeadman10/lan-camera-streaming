@@ -130,6 +130,139 @@ export function createServer(config, logger) {
     });
   });
 
+  function resolveHelperPort() {
+    let port = config.controlHelperPort || 8765;
+    const candidates = [
+      path.join(process.env.ProgramData || 'C:\\ProgramData', 'LanCamera', 'helper-port.json'),
+      path.join(process.env.LOCALAPPDATA || '', 'LanCamera', 'helper-port.json')
+    ];
+    for (const filePath of candidates) {
+      try {
+        if (filePath && fs.existsSync(filePath)) {
+          const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+          if (parsed && typeof parsed.port === 'number' && parsed.port > 0 && parsed.port <= 65535) {
+            port = parsed.port;
+            break;
+          }
+        }
+      } catch {}
+    }
+    return port;
+  }
+
+  function proxyToLocalHelper(method, helperPath, payloadObj, res, timeoutMs = 2000) {
+    const port = resolveHelperPort();
+    const bodyStr = payloadObj ? JSON.stringify(payloadObj) : '';
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path: helperPath,
+      method,
+      timeout: timeoutMs,
+      headers: bodyStr
+        ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(bodyStr) }
+        : {}
+    }, (upstreamRes) => {
+      let data = '';
+      upstreamRes.on('data', (chunk) => { data += chunk; });
+      upstreamRes.on('end', () => {
+        res.status(upstreamRes.statusCode || 200);
+        res.setHeader('Content-Type', 'application/json');
+        res.send(data || '{}');
+      });
+    });
+    req.on('timeout', () => {
+      req.destroy();
+      if (!res.headersSent) {
+        res.status(504).json({ status: 'error', error: 'Native helper timeout' });
+      }
+    });
+    req.on('error', () => {
+      if (!res.headersSent) {
+        res.status(503).json({ status: 'unavailable', running: false });
+      }
+    });
+    if (bodyStr) {
+      req.write(bodyStr);
+    }
+    req.end();
+  }
+
+  function requireHelperPin(req, res) {
+    if (!config.accessPin) return true;
+    const pin = req.headers['x-access-pin'] || req.query.pin;
+    if (pin !== config.accessPin) {
+      res.status(401).json({ success: false, error: 'Unauthorized: invalid access PIN' });
+      return false;
+    }
+    return true;
+  }
+
+  // Dynamic native helper port discovery
+  app.get('/api/helper-info', (req, res) => {
+    res.status(200).json({ port: resolveHelperPort() });
+  });
+
+  // Same-origin proxy for native helper (avoids Chromium Private Network Access / loopback CORS blocks on HTTPS/zrok)
+  app.get('/api/helper/health', (req, res) => {
+    proxyToLocalHelper('GET', '/health', null, res);
+  });
+
+  const helperJsonParser = express.json({ limit: '64kb' });
+
+  app.post('/api/helper/input', helperJsonParser, (req, res) => {
+    if (!requireHelperPin(req, res)) return;
+    proxyToLocalHelper('POST', '/input', req.body || {}, res);
+  });
+
+  function buildLocalScreenPayload(rawBody) {
+    const payload = { ...(rawBody || {}) };
+    const scheme = config.useHttps ? 'https' : 'http';
+    const port = config.port || 7777;
+    payload.serverUrl = `${scheme}://127.0.0.1:${port}`;
+    if (!Array.isArray(payload.iceUrls) || payload.iceUrls.length === 0) {
+      const urls = [];
+      for (const entry of (config.iceServers || [])) {
+        if (!entry || !entry.urls) continue;
+        const list = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+        for (const u of list) {
+          if (typeof u !== 'string') continue;
+          if ((u.startsWith('turn:') || u.startsWith('turns:')) && entry.username && entry.credential) {
+            const idx = u.indexOf(':') + 1;
+            urls.push(`${u.slice(0, idx)}${encodeURIComponent(entry.username)}:${encodeURIComponent(entry.credential)}@${u.slice(idx)}`);
+          } else {
+            urls.push(u);
+          }
+        }
+      }
+      if (urls.length > 0) {
+        payload.iceUrls = urls;
+      }
+    }
+    return payload;
+  }
+
+  app.post('/api/helper/screen/start', helperJsonParser, (req, res) => {
+    if (!requireHelperPin(req, res)) return;
+    proxyToLocalHelper('POST', '/screen/start', buildLocalScreenPayload(req.body), res);
+  });
+
+  app.post('/api/helper/screen/prepare', helperJsonParser, (req, res) => {
+    if (!requireHelperPin(req, res)) return;
+    proxyToLocalHelper('POST', '/screen/prepare', buildLocalScreenPayload(req.body), res);
+  });
+
+  app.post('/api/helper/screen/stop', helperJsonParser, (req, res) => {
+    if (!requireHelperPin(req, res)) return;
+    proxyToLocalHelper('POST', '/screen/stop', req.body || {}, res);
+  });
+
+  app.post('/api/helper/rdp/disconnect-to-console', helperJsonParser, (req, res) => {
+    if (!requireHelperPin(req, res)) return;
+    // The helper waits for LanCamRemoteService (SYSTEM) to run tscon and reports the real result, up to ~10s.
+    proxyToLocalHelper('POST', '/rdp/disconnect-to-console', req.body || {}, res, 15000);
+  });
+
   // Scheme and port of this server, used by clients to build a "localhost" viewer link.
   // Deliberately excludes LAN IP addresses: this route is reachable through the public tunnel.
   app.get('/api/network-info', (req, res) => {

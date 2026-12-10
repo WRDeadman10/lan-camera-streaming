@@ -464,6 +464,14 @@ if ($activeShareToken) {
     $zrokShareProcess = Start-Process -FilePath $zrokBinary -ArgumentList $argList -PassThru -NoNewWindow
     Start-Sleep -Seconds 2
 
+    if ($zrokShareProcess.HasExited -and $isV2 -and $activeShareToken) {
+        Write-Host "Releasing orphaned zrok2 share '$activeShareToken' holding '$nSel'..." -ForegroundColor Yellow
+        cmd /c "`"$zrokBinary`" delete share $activeShareToken 2>&1" | Out-Null
+        Start-Sleep -Seconds 1
+        $zrokShareProcess = Start-Process -FilePath $zrokBinary -ArgumentList $argList -PassThru -NoNewWindow
+        Start-Sleep -Seconds 2
+    }
+
     if ($zrokShareProcess.HasExited) {
         Write-Warning "Could not start reserved share '$activeShareToken'. Falling back to dynamic public share..."
         $activeShareToken = $null
@@ -473,6 +481,10 @@ if ($activeShareToken) {
 }
 
 if (-not $activeShareToken) {
+    $existingTokens = @{}
+    foreach ($s in (Get-ZrokShares -BinaryPath $zrokBinary)) {
+        if ($s.shareToken) { $existingTokens[$s.shareToken] = $true }
+    }
     Write-Host "Starting dynamic public share..." -ForegroundColor Cyan
     $zrokShareProcess = Start-Process -FilePath $zrokBinary -ArgumentList "share public $targetUrl --backend-mode proxy --headless" -PassThru -NoNewWindow
 
@@ -482,8 +494,13 @@ if (-not $activeShareToken) {
         Start-Sleep -Seconds 1
         $attempts++
         $shares = Get-ZrokShares -BinaryPath $zrokBinary
-        $match = $shares | Where-Object { ($_.backendProxyEndpoint -and $_.backendProxyEndpoint -match ":$port") -or ($_.target -and $_.target -match ":$port") } | Select-Object -Last 1
-        if (-not $match -and $shares.Count -gt 0) { $match = $shares[-1] }
+        $match = $shares | Where-Object {
+            $_.shareToken -and (-not $existingTokens.ContainsKey($_.shareToken)) -and
+            (($_.backendProxyEndpoint -and $_.backendProxyEndpoint -match ":$port") -or ($_.target -and $_.target -match ":$port"))
+        } | Select-Object -Last 1
+        if (-not $match) {
+            $match = $shares | Where-Object { $_.shareToken -and (-not $existingTokens.ContainsKey($_.shareToken)) } | Select-Object -Last 1
+        }
         if ($match -and $match.shareToken) {
             $activeShareToken = $match.shareToken
             $activeShareUrl = if ($match.frontendEndpoint) { $match.frontendEndpoint } else { "https://$($match.shareToken).share.zrok.io" }

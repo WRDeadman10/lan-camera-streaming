@@ -1128,6 +1128,47 @@ A full 360-degree UX audit across Hub, Sender, and Viewer screens revealed 7 usa
 The application is significantly more responsive, accessible, and delightful to use. Users receive instant visual confirmation on every action. 254 unit tests pass across 26 test suites.
 
 
+## ADR-049: Native Windows Screen Service, DXGI + WebRTC Sender, Virtual Display Driver & RDP Console Transfer
+
+**Status:** Accepted (2026-12-10)
+
+**Context:**
+Browser-based `getDisplayMedia()` screen sharing stops or goes black when Windows Remote Desktop (RDC/RDP) disconnects, when TeamViewer disconnects on a headless PC, or when Windows enters the Lock Screen / UAC secure desktop.
+
+**Decision:**
+1. **Session-0 Windows Service (`LanCamRemoteService`):** `remote-control-helper.exe --service` runs as `LocalSystem` and spawns `--worker` inside `WTSGetActiveConsoleSessionId()`, following `OpenInputDesktop()` so screen capture and `SendInput` survive lock screens, UAC prompts, and session transitions.
+2. **Native DXGI + Media Foundation H.264 + `libdatachannel` WebRTC:** `ScreenCapturer` + `H264Encoder` + `WebRtcSender` (linking `libdatachannel` with `MbedTLS` DTLS-SRTP) connect directly to the Node.js Socket.IO server and stream Mode A P2P WebRTC + `lancam-control` DataChannel with zero browser tab required on the host.
+3. **UAC-Elevated Installer & Virtual Display Driver:** `control-helper.iss` requires `PrivilegesRequired=admin` (showing a clear error if UAC is declined), installs `MttVDD` (`Virtual-Display-Driver` 26.12.3) via `pnputil`, and registers `LanCamRemoteService`.
+4. **Web UI Controls:** `sender.html` / `sender.js` expose `Start/Stop Background Screen Service` (`/screen/start`, `/screen/stop`) and `Disconnect RDP (Keep Screen)` (`/rdp/disconnect-to-console` -> `tscon /dest:console`).
+
+**Consequences:**
+Screen sharing and remote control persist across RDP disconnects, TeamViewer disconnects, headless setups, lock screens, and UAC prompts. `remote-control-helper.exe` and `dist/control-helper-setup.exe` compile cleanly and `helper-tests.exe` passes 100%.
+
+
+## ADR-050: Native Stream Hand-Over After RDP Disconnect, DTLS Stack Upgrade & Receiver Keyboard Capture
+
+**Status:** Accepted (2026-12-10)
+
+**Context:**
+After ADR-049 the stream still died when the user clicked `Disconnect RDP (Keep Screen)`, and `Ctrl+W` / `Ctrl+T` still acted on the receiver browser. Reproduced against a real Chrome viewer and an isolated native sender (separate port and `LANCAM_DATA_DIR`):
+1. The native sender joined the room and ICE connected, but libdatachannel 0.22.6 + MbedTLS 3.6.2 failed the DTLS handshake with Chrome (`SSL - A message could not be parsed due to a syntactic error`), so no H.264 was ever delivered.
+2. `/screen/prepare` only persisted `host-stream.json`; the launch-time-only autostart never saw it. The service worker (`--worker`) used the same `Local\` single-instance mutex as the interactive helper in the same session, exited at once and was relaunched every 1.5s forever.
+3. A rejected `room:join` (`Room already has an active sender`) was never retried, so a worker relaunched while the old sender socket lingered stayed dead.
+4. `/rdp/disconnect-to-console` ran `tscon` from the unprivileged helper (needs SYSTEM) in a detached thread and always answered success.
+5. The service killed the worker whenever a transient session state made the target session differ.
+6. Receiver: `navigator.keyboard.lock()` rejects with `InvalidStateError` outside fullscreen (confirmed in Chromium), exists only in secure contexts (`https://` or `localhost`), and the old code only locked if the viewer was already fullscreen when the lease arrived, swallowing every failure silently.
+
+**Decision:**
+1. Upgrade to MbedTLS v3.6.8 and libdatachannel v0.25.0 (verified: Chrome decodes 1920x1080 H.264 from the native sender).
+2. Only one helper instance streams: an exclusive delete-on-close lock file in the data directory (released by the kernel when the owner dies). `WebRtcSender::SyncWithPersistedConfig()` runs every second in every instance and starts/restarts/stops from `host-stream.json`; the worker uses its own mutex name.
+3. The sender retries a rejected join after ~3s and reconnects dropped sockets.
+4. `tscon` runs in `LanCamRemoteService` (SYSTEM) on request through `rdp-transfer.request` / `rdp-transfer.result` in the data directory; the helper falls back to a direct attempt when the service is not running and reports the real result. The service keeps the worker in its current session while it is active and debounces session switches by 4s.
+5. DXGI capture enumerates all adapters and creates the D3D device on the adapter that owns the attached output (virtual monitor).
+6. Viewer keyboard capture: `KeyboardCaptureController` requests fullscreen on control grant, locks the keyboard in fullscreen, and exposes the state through `#hudKeyboardPill` (captured / go fullscreen / unsupported on insecure origin / refused). When capture is not active a `beforeunload` guard asks before a reserved shortcut closes the tab. Browser-reserved shortcuts cannot be captured any other way; `mobile-control.js` is unaffected (touch devices have no such shortcuts).
+
+**Consequences:**
+The viewer recovers on its own (`peer:left` -> new offer) when the native sender is replaced; verified by killing the owner process (another instance took over in under 5s, viewer resumed at ~20-40 fps) and by occupying the sender slot with a second sender. Not verified: the real `tscon` transfer (cannot be run from inside the RDP session being transferred), and the fullscreen Keyboard Lock path in a real desktop Chrome (unit-tested only). The existing installed service keeps running the old binary until `dist/control-helper-setup.exe` is reinstalled.
+
 ## Open decisions to revisit after the first working stream
 
 - Whether to code-sign the installer and executables (ADR-024).
