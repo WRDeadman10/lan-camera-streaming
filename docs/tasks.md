@@ -711,3 +711,19 @@ Decision: **ADR-025**.
 - [ ] Live check not possible from inside an RDP session: click `Disconnect RDP (Keep Screen)` from a second machine, confirm `/screen/status` shows `owner:"self"`, `openTracks>=1`, `framesSent` rising on the console session, and the viewer keeps playing.
 - [ ] Live check of Ctrl+W/Ctrl+T/Alt+Tab capture in fullscreen on a real desktop Chrome (the in-app preview pane could not enter fullscreen).
 - [ ] Fix stale test assertions (`1.0.37` in `server.test.js`, `phase-b-features.test.js`, `viewer-layout-reconnect.test.js`) by reading `package.json`.
+
+### P4.25 — Full Audit, Hosted (Oracle) Topology and Helper Hardening (ADR-051, ADR-052)
+Board: `docs/kanban.md`.
+- [x] Root cause of "remote control broken on the Oracle server": page routed helper calls through the server's own `127.0.0.1`. New `helper-transport.js` (direct route + port scan + proxy fallback), 16 unit tests (`tests/helper-transport.test.js`).
+- [x] `HOSTED`, `ENABLE_CONTROL_BRIDGE`, `instanceId`; hosted-aware `/api/network-info`, `/api/lan-info`, `/api/discover`, hub page, viewer hints, virtual-camera raw path (`tests/hosted-topology.test.js`).
+- [x] Server audit fixes: static path traversal (verified against the old code), control credential bypass, join throttle and proxy IP, room switching and reconnect state, double input injection, memory cleanup, bridge-frame validation, tunnel backpressure, keep-alive, MJPEG header, `.env` precedence (`tests/server-hardening.test.js`, 12 tests).
+- [x] Browser audit fixes: rejoin wedge, ghost sender, failed camera switch recovery, offline frame queueing, vcam pump deadlines, release keys on controller exit (`tests/client-hardening-source.test.js`).
+- [x] Helper C++ (`remote-control-helper`): `HttpGuard.h`, strict `JsonLite.h`, Host/Origin gate with native consent, WebSocket framing, release-on-close only for input connections, caps/timeouts/exceptions, atomic config save. `helper-tests.exe` passes; a 27-check live probe of the executable passes (isolated port and data dir).
+- [x] Tests: version assertions read `package.json`, 60 s timeout, `.gitattributes` keeps `start.sh` LF. `npm test` 311/311.
+- [x] `docs/deployment.md` (Oracle guide, env, nginx, firewall, systemd, user checklist).
+- [ ] Reinstall `dist/control-helper-setup.exe` on the user's PC (UAC) so the installed helper and `LanCamRemoteService` run the gated build; until then the installed helper is still open to any website.
+- [ ] Live check on the real Oracle server: sender page log shows `Helper found on this PC`, consent dialog appears once, Start/Stop Background Screen Service, input, drag and hold work.
+- [ ] Live check of Chrome's "local network access" permission prompt (Chrome 142+) with the hosted origin.
+- [ ] Mobile composition text (`insertCompositionText`) on a real phone; `touchcancel` handling; keyboard-capture unload guard (audit items 15).
+- [ ] Decide: random default room id and no prefilled PIN on hosted servers; TURN credentials from `/api/config`; PIN in URLs.
+- [ ] Driver TLS on a port other than 443 (`lancam://` needs a `tls` flag; vcam submodule).

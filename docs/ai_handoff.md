@@ -1,6 +1,6 @@
 # LAN Camera Streaming — AI Handoff
 
-Last updated: 2026-12-10. Another agent may continue from this file tomorrow: read it, then the docs listed under "Read before implementation". The Windows virtual camera driver is a separate repository mounted as the `vcam/` submodule; its handoff is `vcam/docs/ai_handoff.md`.
+Last updated: 2026-12-11. Another agent may continue from this file tomorrow: read it, then the docs listed under "Read before implementation". The Windows virtual camera driver is a separate repository mounted as the `vcam/` submodule; its handoff is `vcam/docs/ai_handoff.md`.
 
 ## Current status
 
@@ -48,7 +48,8 @@ The project is feature-complete across all 16 proposed ecosystem phases and veri
 | Abrupt Disconnect Overlay & Technical Diagnostics (ADR-047) | **Delivered**: Structured overlay on abrupt sender disconnects with bold plain-English reason, recovery guidance, collapsible technical bullet points (<details>), dynamic warning/error severity styling, and clean leave-room reset; 254/254 tests passing |
 | Comprehensive UX Audit & Polish (ADR-048) | **Delivered**: Dual overlay error alert routing with shake animation, Enter key submission, connecting/starting loading states, universal toast system, shutter flash effect, backdrop/Escape modal dismissal, accessible :focus-visible rings, 36px mobile HUD touch targets; 254/254 tests passing |
 | Native Screen Service stream hand-over + receiver keyboard capture (ADR-050) | **Fixed and verified against a real Chrome viewer** (isolated sender, 1920x1080 H.264): DTLS stack upgraded, single stream owner lock, config sync, join retry, SYSTEM-side `tscon` broker, DXGI multi-adapter capture, viewer Keyboard Lock + fullscreen indicator. Real `tscon` transfer and fullscreen Keyboard Lock in desktop Chrome **not** verified live |
-| Automated tests | `npm test` 261/265 (4 pre-existing: hard-coded `1.0.37` version in 3 suites, `start.sh` CRLF); `helper-tests.exe` passes |
+| Hosted (Oracle) topology + full audit (ADR-051, ADR-052) | **Delivered and tested, not yet verified on the real VM.** The sender page reaches the helper directly on the user's PC (`helper-transport.js`), the server never dials a helper unless `ENABLE_CONTROL_BRIDGE=true`; `HOSTED=true` mode; helper gated by Host/Origin allow-list with a native consent dialog; ~25 server/browser/helper defects fixed (path traversal, control credential bypass, rate limit, room switching, double input, leaks). Board: `docs/kanban.md`; operations: `docs/deployment.md` |
+| Automated tests | `npm test` 311/311 (was 177 pass / 3 fail / 10 cancelled at the start of the audit); `helper-tests.exe` passes; live probe of the helper exe 27/27 (script not in the repo, see "How to test the native sender" for the isolation method) |
 
 Version: `package.json` is 1.0.45.
 
@@ -73,7 +74,7 @@ Version: `package.json` is 1.0.45.
 - **Windows Camera app:** needs the Media Foundation camera (Windows 11). DirectShow cameras are invisible to it. Verify with WinRT `DeviceInformation.FindAllAsync(DeviceClass.VideoCapture)`.
 - **Logs:** `%ProgramData%/LanCamera/setup.log` (installer) and `mfsource.log` (camera inside the Frame Server).
 - **Security:** de-prioritised by the user for now (default PIN `123456`). The PIN is not in viewer links; do not log it.
-- **Environment quirks:** the `.env` file overrides real environment variables (`loadEnvFile`); `src/server/embedded-assets.js` and `dist/` are git-ignored build outputs; line endings in the repo are mixed (LF/CRLF), preserve what each file uses.
+- **Environment quirks:** real environment variables now win over a discovered `.env` (an explicit `--env` file still overrides); `src/server/embedded-assets.js` and `dist/` are git-ignored build outputs; line endings in the repo are mixed (LF/CRLF), preserve what each file uses.
 
 ## Known issues and risks
 
@@ -101,7 +102,16 @@ Version: `package.json` is 1.0.45.
   - Verified embedded asset generation with 23 embedded files (`npm run build:assets`).
 - **Not verified:** Live manual end-to-end chat across two physical devices on separate Wi-Fi networks.
 
-## Modified files (last iteration, 2026-12-10: ADR-050)
+## Modified files (2026-12-11: ADR-051 / ADR-052)
+
+- `src/public/js/helper-transport.js` (new): route detection, port scan, authorize. `sender.js`: uses it, `serverUrl` pinned to 127.0.0.1 for loopback, `releaseHostInputs`, controller event whitelist, rejoin ack timeout, ghost-sender reset, `recoverCaptureAfterFailedSwitch`, volatile frame emits, `roomViewerCount`. `viewer.js`: `postVcamFrame` (deadline, stop on repeated 4xx), verified local origin, remote throttle. `ui-utils.js`: `fetchLocalServerOrigin` verifies `instanceId`. `index.html`: hosted viewer address.
+- `src/server/server.js`: `instanceId`, hosted-aware routes, static path containment, bridge-frame validation, keep-alive, proxy 503. `signaling.js`: `teardownMembership`, control credential rules, throttle by address, XFF right-most, `injected` flag, whitelist, tunnel backpressure, per-room cleanup. `room-manager.js`: admission before leave, `previousMembership`. `config.js`: `HOSTED`, `ENABLE_CONTROL_BRIDGE`, env precedence. `control-bridge.js`: backoff, boolean return. `mjpeg-streamer.js`, `index.js`.
+- `remote-control-helper` (submodule, uncommitted): `include/HttpGuard.h` (new), `include/JsonLite.h`, `include/LoopbackServer.h`, `src/LoopbackServer.cpp` (rewritten), `src/WebRtcSender.cpp`, `src/main.cpp` (`--allow-origin`), `CMakeLists.txt`, `tests/test_main.cpp`, `README.md`.
+- Tests (new): `helper-transport`, `hosted-topology`, `server-hardening`, `client-hardening-source`; fixed: `server`, `phase-b-features`, `viewer-layout-reconnect`. Others: `package.json` (test timeout), `.gitattributes` (new), `.env.example`.
+- Docs: `docs/deployment.md` (new), `docs/kanban.md` (new), ADR-051/052, architecture §25, tasks P4.25, README index, helper README.
+- Rebuilt `remote-control-helper.exe`, `dist/control-helper-setup.exe` and `src/server/embedded-assets.js` (git-ignored outputs).
+
+## Modified files (earlier iteration, 2026-12-10: ADR-050)
 
 - `remote-control-helper/CMakeLists.txt`: MbedTLS v3.6.8, libdatachannel v0.25.0, new headers.
 - `remote-control-helper/include/DataPaths.h`, `JsonLite.h`, `HostStreamConfig.h` (new): data dir with `LANCAM_DATA_DIR` override, flat-JSON helpers, testable `host-stream.json` parsing.
@@ -121,4 +131,6 @@ Earlier iteration (ADR-049): service host, DXGI capturer, H.264 encoder, native 
 
 Run a server on a spare port (a small script that calls `loadConfig`/`createServer`/`setupSignaling` with explicit values, because `.env` overrides environment variables), set `LANCAM_DATA_DIR` to a temp folder holding a `host-stream.json` (`serverUrl` `http://127.0.0.1:<port>`, `autoStart: true`), start `remote-control-helper.exe --port 18765 --no-auth` with `LANCAM_RTC_LOG=info`, open `/viewer?room=...&pin=...&autostart=1` in Chrome and read `GET http://127.0.0.1:18765/screen/status` (`owner`, `openTracks`, `framesSent`). Do not run `/rdp/disconnect-to-console` from inside the RDP session you are using: it ends that session.
 
-Next recommended task: reinstall `dist/control-helper-setup.exe` (UAC), then from a second machine start `/sender` screen share on the host, click `Disconnect RDP (Keep Screen)` and confirm the viewer keeps playing (`/screen/status` -> `owner:"self"`, `framesSent` rising); then verify Ctrl+W / Ctrl+T / Alt+Tab capture in fullscreen on desktop Chrome over `localhost` or the https tunnel. Fix the three hard-coded `1.0.37` test assertions.
+**Next recommended task (2026-12-11):** (1) reinstall `dist/control-helper-setup.exe` on the user's PC (UAC) so the installed helper and the service run the gated build; (2) deploy to the Oracle VM following `docs/deployment.md` (`HOSTED=true`, copy the installers into `dist/`), open `/sender` there, enable Remote control, answer the helper dialog once, and check the sender log line `Helper found on this PC at 127.0.0.1:...`; (3) commit the `remote-control-helper` submodule first, then the parent; (4) open items in `docs/kanban.md` (backlog) and the decisions listed under ADR-052 "Not changed".
+
+Previous next task: reinstall `dist/control-helper-setup.exe` (UAC), then from a second machine start `/sender` screen share on the host, click `Disconnect RDP (Keep Screen)` and confirm the viewer keeps playing (`/screen/status` -> `owner:"self"`, `framesSent` rising); then verify Ctrl+W / Ctrl+T / Alt+Tab capture in fullscreen on desktop Chrome over `localhost` or the https tunnel. Fix the three hard-coded `1.0.37` test assertions.

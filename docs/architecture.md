@@ -672,3 +672,27 @@ To eliminate user confusion from simultaneous inline and sidebar join forms, the
 Before streaming starts, the camera preview remains clean and uncluttered:
 1. **HUD Gating:** `#senderVideoHud` is hidden by default (`style.display = 'none'`), suppressing all 9 unlabeled action buttons until capture begins.
 2. **Flip Camera Normalization:** Flip camera is exposed before capture as a clearly labelled button (`#btnToggleFacing`) within the setup card. Once capture starts, `#btnToggleFacing` is hidden and the floating HUD icon button (`#btnHudFacing`) becomes active in `#senderVideoHud`, eliminating UI duplication across all viewports.
+
+## 25. Deployment Topologies and Helper Access (ADR-051, ADR-052)
+
+```mermaid
+flowchart LR
+    subgraph PC["User PC"]
+        B[Browser: sender page] -- "http://127.0.0.1:8765-8785 (direct)" --> H[remote-control-helper.exe]
+        D[Virtual camera driver]
+    end
+    B -- "wss / https" --> S[(Server)]
+    S -. "local server only: same PC" .- PC
+    subgraph VM["Oracle VM (HOSTED=true)"]
+        S2[(Server behind nginx)]
+    end
+    B -- "https://lan-camera.duckdns.org" --> S2
+    D -- "GET /stream/room?pin (HTTPS 443)" --> S2
+```
+
+- **Helper route** (`helper-transport.js`): direct to the browser's own `127.0.0.1` in every topology; the server proxy (`/api/helper/*`) exists only as a fallback and answers 503 unless `ENABLE_CONTROL_BRIDGE=true` and not `HOSTED`.
+- **Server identity:** `/api/network-info` -> `{ protocol, port, hosted, controlBridge, instanceId }`; `/health` -> `{ status, instanceId, version, uptime }`. Pages use `instanceId` to decide whether `localhost:<port>` is the server that served them.
+- **Helper endpoints** (all on `127.0.0.1`, `Host` checked): `GET /health` (open; stream details only for allowed pages), `POST /authorize` (asks the user), `GET /screen/status`, `POST /screen/start|prepare|stop`, `POST /rdp/disconnect-to-console`, `POST /input`, WebSocket (input fast path, framed replies), raw TCP JSON lines (Node bridge).
+- **Input paths:** viewer -> DataChannel -> sender page -> helper (WebSocket, else HTTP); socket.io fallback -> server -> sender page (`control:input`, `injected` flag prevents replay when a co-located server already delivered it); optional server relay `control:local-input` only when the server shares the PC and has the bridge enabled.
+- **Virtual camera:** local server -> raw shared-memory fast path; hosted/LAN-other-machine -> JPEG upload (`POST /api/vcam/bridge-frame`, ~15 fps) and the driver pulls `/stream/<room>`.
+- Operational guide: `docs/deployment.md`.

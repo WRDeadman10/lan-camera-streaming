@@ -1169,6 +1169,46 @@ After ADR-049 the stream still died when the user clicked `Disconnect RDP (Keep 
 **Consequences:**
 The viewer recovers on its own (`peer:left` -> new offer) when the native sender is replaced; verified by killing the owner process (another instance took over in under 5s, viewer resumed at ~20-40 fps) and by occupying the sender slot with a second sender. Not verified: the real `tscon` transfer (cannot be run from inside the RDP session being transferred), and the fullscreen Keyboard Lock path in a real desktop Chrome (unit-tested only). The existing installed service keeps running the old binary until `dist/control-helper-setup.exe` is reinstalled.
 
+## ADR-051: The Browser Reaches the Control Helper Directly; the Helper Only Serves Allowed Pages
+
+**Status:** Accepted (2026-12-11)
+
+**Context:**
+With the server on an Oracle VM (`https://lan-camera.duckdns.org`) and the helper on the user's PC, "Remote control" never found the helper. The sender page sent every helper call to the server (`/api/helper/health`, `/input`, `/screen/start`) whenever the page was not on `localhost`, and the server called `127.0.0.1:8765` on **the VM**. The same assumption sat in four more places: the server's `ControlBridge` (a reconnect loop to a loopback helper that cannot exist), `/api/network-info` (the viewer built a `localhost:<VM port>` link and probed it on the user's PC), the virtual-camera raw fast path (any LAN or cloud origin was treated as "local"), and the hub page. Auditing the helper while fixing this showed it accepted requests from **any** website: it reflected every `Origin` when auth was off (the default), had no `Host` check, and ran `/screen/start` with a caller-supplied `serverUrl`. It also sent unframed WebSocket replies (browsers drop the socket after the first one) and called `ReleaseAll()` whenever any connection closed, so the HTTP fallback could never hold a key or a drag. Locally this was hidden by the server-side TCP relay.
+
+**Decision:**
+1. The helper always lives next to the browser, so the page talks to it directly. `src/public/js/helper-transport.js` detects the route: remembered port, then 8765, then a scan of 8765-8785 (`GET http://127.0.0.1:<port>/health`, answer must contain `running`/`heldKeys` so another service on that port is not mistaken for it), and only if none answers the server proxy `/api/helper/*` (valid only when the server shares the PC). A hosted server is never asked to reach the helper.
+2. Server side relay is opt-in: `ENABLE_CONTROL_BRIDGE` (default off), `HOSTED=true` for a server on another machine (also implies `TRUST_PROXY`, disables mDNS and RTSP). `/api/network-info` reports `hosted`, `controlBridge` and a per-process `instanceId`; `/health` carries the same id. A page only treats `localhost:<port>` as "this server" when that `instanceId` matches (`fetchLocalServerOrigin`).
+3. Helper gate (`HttpGuard.h`, `LoopbackServer.cpp`): `Host` must be loopback with the real port (DNS rebinding); a request with an `Origin` is served only if the origin is loopback, in the allow-list, or approved in a **native consent dialog** on that PC (`POST /authorize`, max 3 dialogs per 10 minutes, a refusal is remembered 10 minutes, no dialog without an interactive desktop); allowed origins persist in `%LOCALAPPDATA%\LanCamera\allowed-origins.txt` (also `%ProgramData%\LanCamera\allowed-origins.txt`, `--allow-origin`, `LANCAM_ALLOWED_ORIGINS`). `/health` stays open but only describes the stream to allowed pages. POST bodies must be `application/json` (forces a CORS preflight), `serverUrl` must be a valid http(s)/ws(s) URL **and** match the calling page's origin, `Sec-Fetch-Site: cross-site` without an Origin is refused, PUT/DELETE can no longer fall into the raw JSON-lines path.
+4. Helper robustness: WebSocket replies are real frames and input acknowledgements are not sent on that channel; `ReleaseAll()` only when a persistent input connection (WebSocket / TCP lines) that sent input closes; 16 KB header / 64 KB body / 1 MB WebSocket caps, 15 s receive timeout, 64 connection cap, exceptions contained, `SO_EXCLUSIVEADDRUSE`, strict JSON field extraction (`JsonLite.h`), atomic `host-stream.json` writes, invalid `serverUrl` no longer throws inside libdatachannel.
+
+**Consequences:**
+- A hosted server works with no change on the user's PC beyond installing the helper and answering the dialog once per site. Chrome's local-network permission prompt may also appear and must be allowed.
+- Existing installs need the new helper (`dist/control-helper-setup.exe`). An old helper keeps working with new pages (they treat a missing `authorized` field as open) but stays open to drive-by requests.
+- The Windows virtual camera on a hosted server cannot use the local shared-memory path; it uploads JPEGs (throttled to ~15 fps) and the driver pulls `/stream` over HTTPS (port 443 only, see tasks).
+- Not verified live: the consent dialog itself (it needs a person at the PC; its logic is covered by unit tests and a 27-check live probe of the executable), Chrome's local-network prompt, and a real Oracle VM.
+
+## ADR-052: Full Audit Hardening (server and browser)
+
+**Status:** Accepted (2026-12-11)
+
+**Context:** A read-only audit of the server, the browser client and the helper (three reviewers, findings verified by reading or reproducing) found these defects that matter for a long-running hosted server. Fixed, with tests (`tests/server-hardening.test.js`, `tests/hosted-topology.test.js`, `tests/client-hardening-source.test.js`):
+
+| Area | Defect | Fix |
+|---|---|---|
+| Static files | `GET /../../package.json` and `/../../.git/config` escaped `public/` (path.join collapses `..` after `express.static`); on the VM that reaches `/proc/self/environ` and ssh keys | `path.resolve` plus a containment check |
+| Control credentials | any holder of the shared access PIN could `control:enable` (and read the session PIN) or set the global permanent password; `control:pin:regenerate` the same | membership as sender of that room required; the pre-join toggle still works but never returns the PIN |
+| Rate limit | keyed by `ip:room` (dodged by changing room names), `failedAttempts` never pruned, "room busy" counted as a guess, `X-Forwarded-For` read from the client-controlled left end | keyed by address, only wrong PINs count, swept every minute, right-most (proxy-appended) hop |
+| Room switching | a refused join ejected the socket from its current room; a successful move never cleaned the old room (chat, lease, peer:left) | admission checked before leaving; `previousMembership` returned and torn down through the shared `teardownMembership` |
+| Sender reconnect | evicting the stale socket wiped the control session PIN and revoked the controller | control state handed to the new sender first |
+| Input relay | `activeController.socketId` typo disabled host forwarding; server **and** sender page both injected each event (double click) | `controllerSocketId`; server marks `injected`, sender skips; controller events whitelisted (no emergency-stop reset), text bounded |
+| Memory | room state left after the last member disconnects; `activeVcamBridges` unbounded; `tunnel:frame` fan-out queued behind slow viewers | cleaned on disconnect; TTL/size cap and JPEG/raw size validation; per-viewer backlog check |
+| Deployment | `.env` overrode real environment variables; Node keep-alive 5 s vs proxy; nginx buffering of MJPEG; `/api/lan-info` and `/api/discover` leaked VM addresses; no `unhandledRejection` log | real env wins (`--env` file still overrides); 65 s keep-alive; `X-Accel-Buffering: no`; hosted advertises nothing; handler added |
+| Browser | a rejoin whose ack never arrives wedged `isRejoining` for good; a failed capture start left a ghost "streaming" flag (black sender after tab refocus); a failed camera switch left viewers on a frozen frame; frames queued while offline and the tunnel loop kept uploading with no viewers; vcam pump ignored 401s and hung requests; keys held by a remote controller were never released on the host when it left | ack timeout and reset on disconnect; flag reset; default camera restored; `volatile` emits, loop idles; deadline and stop after 5 rejections; `release_all` to the helper |
+| Tests | hard-coded `1.0.37` in 3 suites, 10-second timeout cancelling jsdom suites under load, CRLF `start.sh` | version read from `package.json`, 60 s, `.gitattributes` `*.sh eol=lf` |
+
+**Not changed (decisions for the owner):** the prefilled room `123` and PIN `123456` in the pages (convenience vs. guessable on a public VM), TURN credentials in `/api/config`, PIN in query strings (`/stream?pin=`, QR), RTSP payload conformance, mobile composition-text handling (needs a phone), `isWindowsPlatform` default-to-screen-share (never imported, so inactive).
+
 ## Open decisions to revisit after the first working stream
 
 - Whether to code-sign the installer and executables (ADR-024).

@@ -31,6 +31,8 @@ Production-ready self-hosted WebRTC camera streaming application for Windows and
 | [`unity-package/README.md`](unity-package/README.md) | **Native Unity UPM Package** (`com.vcam.lancamera`): installation, inspector setup, C# API, zero-GC texture streaming |
 | [`docs/receiver-guide.md`](docs/receiver-guide.md) | **Connecting anything to this server** (any language or engine): transports, sequence, errors, checklist, the Unity + Python reference integration |
 | [`docs/architecture.md`](docs/architecture.md) | Components, routes, receiver signaling contract (§4), multi-viewer (§11), virtual webcam (§12), RTSP server (§14), Unity package (§15) |
+| [`docs/deployment.md`](docs/deployment.md) | **Running on a cloud VM (Oracle) or locally**: `HOSTED=true`, nginx, firewall, systemd, what each user installs on their PC |
+| [`docs/kanban.md`](docs/kanban.md) | Working board for the full audit (cards, status) |
 | [`vcam/docs/`](vcam/docs/architecture.md) | The Windows virtual camera driver and installer (separate repository, git submodule) |
 | [`docs/project-overview.md`](docs/project-overview.md), [`docs/roadmap.md`](docs/roadmap.md), [`docs/tasks.md`](docs/tasks.md), [`docs/decisions.md`](docs/decisions.md) | Scope, plan, backlog, ADR-001 to ADR-026 |
 | [`docs/ai_handoff.md`](docs/ai_handoff.md) | Current status for the next person or agent |
