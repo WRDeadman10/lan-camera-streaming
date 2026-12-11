@@ -1209,6 +1209,17 @@ With the server on an Oracle VM (`https://lan-camera.duckdns.org`) and the helpe
 
 **Not changed (decisions for the owner):** the prefilled room `123` and PIN `123456` in the pages (convenience vs. guessable on a public VM), TURN credentials in `/api/config`, PIN in query strings (`/stream?pin=`, QR), RTSP payload conformance, mobile composition-text handling (needs a phone), `isWindowsPlatform` default-to-screen-share (never imported, so inactive).
 
+## ADR-053 — Installer downloads come from the latest GitHub release
+
+**Status:** accepted (2026-12-11)
+
+- `/download/lan-camera-setup` (driver) and `/download/control-helper-setup` (remote-control helper) used to serve whatever file sat in `dist/` on the server, so a hosted server kept offering an old build until someone copied files onto the VM.
+- Now the server asks the GitHub API for the latest release of `WRDeadman10/DirectShow` (driver, asset `lan-camera-setupv*.exe`) and `WRDeadman10/remote-control-helper` (asset `control-helper-setup.exe`) and answers `302` to that asset. The bytes go from GitHub to the browser, not through the server.
+- The lookup is cached for 10 minutes (unauthenticated API limit is 60 requests/hour/IP), failures for 60 seconds, concurrent lookups share one request, and the last known release is kept while GitHub is down. The redirect target must start with `https://github.com/<repo>/releases/download/`.
+- Fallback: if GitHub is unreachable or the release has no matching asset, the old behaviour (newest file in `dist/`, then the copy embedded in the exe) answers. `DOWNLOADS_FROM_GITHUB=false` turns the redirect off; `DRIVER_RELEASE_REPO` / `HELPER_RELEASE_REPO` change the repositories.
+- CSP `frame-src` now allows `https://github.com` and `https://*.githubusercontent.com` because the viewer starts the driver download in a hidden iframe (so the page never unloads on a live stream) and the iframe follows the redirect.
+- Consequence: publish the installers as release assets of those two repos (as done for 1.0.46); a build that only exists in `dist/` is served only when GitHub has no matching asset.
+
 ## Open decisions to revisit after the first working stream
 
 - Whether to code-sign the installer and executables (ADR-024).

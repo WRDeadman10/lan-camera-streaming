@@ -17,6 +17,12 @@ TRUST_PROXY=false
 # It turns on TRUST_PROXY and turns off mDNS and RTSP unless you set them explicitly.
 HOSTED=false
 
+# Installer downloads (/download/lan-camera-setup, /download/control-helper-setup) redirect to the latest GitHub release.
+# Set DOWNLOADS_FROM_GITHUB=false to serve only the copy in dist/ or embedded in the exe.
+# DOWNLOADS_FROM_GITHUB=true
+# DRIVER_RELEASE_REPO=WRDeadman10/DirectShow
+# HELPER_RELEASE_REPO=WRDeadman10/remote-control-helper
+
 # STUN / TURN Configuration
 STUN_SERVERS=stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302
 TURN_SERVERS=
@@ -225,6 +231,11 @@ export function loadConfig(env = process.env) {
   // it lets anyone holding the access PIN reach that helper, so it is off by default). The browser normally talks to the
   // helper on its own PC directly, which works for local and hosted servers alike.
   const enableControlBridge = parseBool(env.ENABLE_CONTROL_BRIDGE, false);
+  // The installer download links redirect to the latest GitHub release of these repos; when GitHub cannot be reached (or
+  // DOWNLOADS_FROM_GITHUB=false) the server falls back to the copy in dist/ or embedded in the exe.
+  const downloadsFromGithub = parseBool(env.DOWNLOADS_FROM_GITHUB, true);
+  const driverReleaseRepo = parseString(env.DRIVER_RELEASE_REPO, 'WRDeadman10/DirectShow');
+  const helperReleaseRepo = parseString(env.HELPER_RELEASE_REPO, 'WRDeadman10/remote-control-helper');
 
   return {
     port,
@@ -249,6 +260,9 @@ export function loadConfig(env = process.env) {
     controlHelperPort,
     controlHelperToken,
     enableControlBridge,
+    downloadsFromGithub,
+    driverReleaseRepo,
+    helperReleaseRepo,
     hosted
   };
 }

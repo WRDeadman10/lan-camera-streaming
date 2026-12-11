@@ -712,6 +712,12 @@ Decision: **ADR-025**.
 - [ ] Live check of Ctrl+W/Ctrl+T/Alt+Tab capture in fullscreen on a real desktop Chrome (the in-app preview pane could not enter fullscreen).
 - [ ] Fix stale test assertions (`1.0.37` in `server.test.js`, `phase-b-features.test.js`, `viewer-layout-reconnect.test.js`) by reading `package.json`.
 
+### P4.26 — Installer downloads from the latest GitHub release (ADR-053)
+- [x] `src/server/release-downloads.js` (`LatestReleaseResolver`, cache, URL allow-list, in-flight sharing, stale-while-down) and redirect routes in `server.js`; local `dist/`/embedded copy kept as fallback.
+- [x] Config: `DOWNLOADS_FROM_GITHUB`, `DRIVER_RELEASE_REPO`, `HELPER_RELEASE_REPO`; CSP `frame-src` for GitHub hosts.
+- [x] `tests/release-downloads.test.js` (11 tests); existing download tests pin `DOWNLOADS_FROM_GITHUB=false`. Live check against GitHub: both routes answer 302 to the 1.0.46 assets and the followed download is 200.
+- [ ] Browser check of the viewer "Download Driver" link (hidden iframe following the redirect) in real Chrome.
+
 ### P4.25 — Full Audit, Hosted (Oracle) Topology and Helper Hardening (ADR-051, ADR-052)
 Board: `docs/kanban.md`.
 - [x] Root cause of "remote control broken on the Oracle server": page routed helper calls through the server's own `127.0.0.1`. New `helper-transport.js` (direct route + port scan + proxy fallback), 16 unit tests (`tests/helper-transport.test.js`).

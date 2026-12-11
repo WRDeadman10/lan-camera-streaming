@@ -102,6 +102,11 @@ Version: `package.json` is 1.0.45.
   - Verified embedded asset generation with 23 embedded files (`npm run build:assets`).
 - **Not verified:** Live manual end-to-end chat across two physical devices on separate Wi-Fi networks.
 
+## Modified files (2026-12-11: ADR-053, GitHub release downloads)
+
+- `src/server/release-downloads.js` (new), `src/server/server.js` (redirect routes before the local-file handlers, CSP `frame-src`), `src/server/config.js` and `.env.example` (`DOWNLOADS_FROM_GITHUB`, `DRIVER_RELEASE_REPO`, `HELPER_RELEASE_REPO`), `tests/release-downloads.test.js` (new), `tests/server.test.js` (pins `DOWNLOADS_FROM_GITHUB=false`), `docs/decisions.md` (ADR-053), `docs/tasks.md` (P4.26).
+- Next recommended: publish new installers as assets of the latest release of both repos on every release; check the viewer "Download Driver" button in real Chrome.
+
 ## Modified files (2026-12-11: ADR-051 / ADR-052)
 
 - `src/public/js/helper-transport.js` (new): route detection, port scan, authorize. `sender.js`: uses it, `serverUrl` pinned to 127.0.0.1 for loopback, `releaseHostInputs`, controller event whitelist, rejoin ack timeout, ghost-sender reset, `recoverCaptureAfterFailedSwitch`, volatile frame emits, `roomViewerCount`. `viewer.js`: `postVcamFrame` (deadline, stop on repeated 4xx), verified local origin, remote throttle. `ui-utils.js`: `fetchLocalServerOrigin` verifies `instanceId`. `index.html`: hosted viewer address.

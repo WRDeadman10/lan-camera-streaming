@@ -21,6 +21,7 @@ import { MdnsBeacon } from './mdns-beacon.js';
 import { VcamShmBridge } from './vcam-shm-bridge.js';
 import { RtspServer } from './rtsp-server.js';
 import { getAppVersion } from './version.js';
+import { LatestReleaseResolver, createLatestReleaseRedirect } from './release-downloads.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -91,7 +92,7 @@ export function createServer(config, logger) {
       "connect-src 'self' ws: wss: http: https: https://api.unsplash.com https://*.unsplash.com http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; " +
       "media-src 'self' blob: mediastream: data:; " +
       "font-src 'self' data: https:; " +
-      "frame-src 'self' lancam-control: lancam:; " +
+      "frame-src 'self' lancam-control: lancam: https://github.com https://*.githubusercontent.com; " +
       "worker-src 'self' blob:;"
     );
     next();
@@ -549,6 +550,16 @@ export function createServer(config, logger) {
     '/download/lancam-vcam',
     '/download/lancam-vcam.zip'
   ];
+  // Preferred source: the newest GitHub release. The handlers below (dist/ or embedded copy) only answer when GitHub is
+  // disabled, unreachable or the release has no matching asset.
+  const releaseResolver = config.releaseResolver || new LatestReleaseResolver({ logger });
+  if (config.downloadsFromGithub !== false) {
+    app.get(driverInstallerRoutes, createLatestReleaseRedirect(
+      releaseResolver,
+      config.driverReleaseRepo || 'WRDeadman10/DirectShow',
+      /^lan-camera-setupv.+\.exe$/i
+    ));
+  }
   app.get(driverInstallerRoutes, (req, res) => {
     const exeDir = path.dirname(process.execPath);
     const searchDirs = [
@@ -605,6 +616,13 @@ export function createServer(config, logger) {
     '/download/remote-control-helper',
     '/download/remote-control-helper.exe'
   ];
+  if (config.downloadsFromGithub !== false) {
+    app.get(controlHelperRoutes, createLatestReleaseRedirect(
+      releaseResolver,
+      config.helperReleaseRepo || 'WRDeadman10/remote-control-helper',
+      /^control-helper-setup\.exe$/i
+    ));
+  }
   app.get(controlHelperRoutes, (req, res) => {
     const exeDir = path.dirname(process.execPath);
     const searchDirs = [

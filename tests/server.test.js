@@ -149,7 +149,7 @@ test('virtual camera driver installer is downloadable when it has been built', a
     return;
   }
 
-  const config = loadConfig({ PORT: '3005' });
+  const config = loadConfig({ PORT: '3005', DOWNLOADS_FROM_GITHUB: 'false' });
   const logger = new Logger('error');
   const { httpServer } = createServer(config, logger);
   await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
@@ -201,7 +201,7 @@ test('remote control helper installer is downloadable when built', async (t) => 
     return;
   }
 
-  const config = loadConfig({ PORT: '3007' });
+  const config = loadConfig({ PORT: '3007', DOWNLOADS_FROM_GITHUB: 'false' });
   const logger = new Logger('error');
   const { httpServer } = createServer(config, logger);
   await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
