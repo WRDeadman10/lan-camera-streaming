@@ -13,6 +13,11 @@ loadEnvFile(null, { createIfMissing: false });
 const config = loadConfig();
 const logger = new Logger(config.logLevel);
 
+// A long-running server must log a stray rejected promise instead of dying silently or hiding it.
+process.on('unhandledRejection', (reason) => {
+  logger.error(`Unhandled promise rejection: ${reason && reason.stack ? reason.stack : reason}`);
+});
+
 const mjpegStreamer = new MjpegStreamer();
 config.mjpegStreamer = mjpegStreamer;
 

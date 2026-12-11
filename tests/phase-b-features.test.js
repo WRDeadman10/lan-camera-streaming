@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createServer } from '../src/server/server.js';
+import { getAppVersion } from '../src/server/version.js';
 import { setupSignaling } from '../src/server/signaling.js';
 import { WebRtcPeer } from '../src/public/js/webrtc-peer.js';
 
@@ -27,7 +28,7 @@ test('Discovery endpoint /api/discover returns service info and hostname', async
     assert.equal(data.service, 'lan-camera-streaming');
     assert.equal(typeof data.hostname, 'string');
     assert.equal(data.protocol, 'http');
-    assert.equal(data.version, '1.0.37');
+    assert.equal(data.version, getAppVersion());
   } finally {
     mdnsBeacon?.stop();
     await new Promise((resolve) => httpServer.close(resolve));

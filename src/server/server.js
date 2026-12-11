@@ -4,6 +4,7 @@
  */
 
 import express from 'express';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -61,8 +62,16 @@ function createHttpServer(app, config) {
 }
 
 export function createServer(config, logger) {
+  // Identifies this server process. Browsers compare it to tell "the server that served this page, running on this PC"
+  // from a different service that merely answers on localhost.
+  const instanceId = crypto.randomUUID();
   const app = express();
   const httpServer = createHttpServer(app, config);
+
+  // Behind a reverse proxy (nginx, Caddy, a load balancer) the proxy keeps upstream connections alive for longer than
+  // Node's 5 s default; when Node closes first the next proxied request fails with an intermittent 502.
+  httpServer.keepAliveTimeout = 65000;
+  httpServer.headersTimeout = 66000;
 
   if (config.trustProxy) {
     app.set('trust proxy', 1);
@@ -109,6 +118,7 @@ export function createServer(config, logger) {
     res.setHeader('Access-Control-Allow-Private-Network', 'true');
     res.status(200).json({
       status: 'ok',
+      instanceId,
       version: getAppVersion(),
       timestamp: new Date().toISOString(),
       uptime: Math.floor(process.uptime())
@@ -151,6 +161,11 @@ export function createServer(config, logger) {
   }
 
   function proxyToLocalHelper(method, helperPath, payloadObj, res, timeoutMs = 2000) {
+    // A hosted/remote server has no helper on its own loopback; the browser reaches the user's helper directly.
+    if (config.hosted || config.enableControlBridge === false) {
+      res.status(503).json({ status: 'unavailable', running: false, reason: 'No helper runs on the server machine. The browser connects to the helper on its own PC.' });
+      return;
+    }
     const port = resolveHelperPort();
     const bodyStr = payloadObj ? JSON.stringify(payloadObj) : '';
     const req = http.request({
@@ -268,7 +283,10 @@ export function createServer(config, logger) {
   app.get('/api/network-info', (req, res) => {
     res.status(200).json({
       protocol: config.useHttps ? 'https' : 'http',
-      port: config.port
+      port: config.port,
+      hosted: Boolean(config.hosted),
+      controlBridge: Boolean(config.enableControlBridge) && !config.hosted,
+      instanceId
     });
   });
 
@@ -290,6 +308,10 @@ export function createServer(config, logger) {
       }
     }
 
+    // A hosted server's private addresses (cloud VCN) are not reachable from any user's Wi-Fi: advertise none.
+    if (config.hosted) {
+      lanIps.length = 0;
+    }
     const protocol = config.useHttps ? 'https' : 'http';
     const primaryLanIp = lanIps.length > 0 ? lanIps[0] : null;
     const lanUrl = primaryLanIp ? `${protocol}://${primaryLanIp}:${config.port}` : null;
@@ -307,7 +329,7 @@ export function createServer(config, logger) {
   app.get('/api/discover', (req, res) => {
     res.status(200).json({
       service: 'lan-camera-streaming',
-      hostname: os.hostname(),
+      hostname: config.hosted ? '' : os.hostname(),
       port: config.port,
       protocol: config.useHttps ? 'https' : 'http',
       version: getAppVersion()
@@ -426,7 +448,7 @@ export function createServer(config, logger) {
     res.status(204).end();
   });
 
-  app.post('/api/vcam/bridge-frame', express.raw({ type: ['image/jpeg', 'application/octet-stream'], limit: '5mb' }), (req, res) => {
+  app.post('/api/vcam/bridge-frame', express.raw({ type: ['image/jpeg', 'application/octet-stream'], limit: '16mb' }), (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Private-Network', 'true');
     const pin = req.query.pin || req.headers['x-access-pin'];
@@ -445,8 +467,27 @@ export function createServer(config, logger) {
       return;
     }
 
-    if (roomId) {
-      activeVcamBridges.set(roomId, Date.now());
+    // Frames are JPEG (or raw RGBA of exactly w*h*4 bytes); anything else would only pollute the MJPEG/RTSP streams.
+    const looksLikeJpeg = body.length >= 4 && body[0] === 0xFF && body[1] === 0xD8;
+    const isRaw = format === 'raw';
+    if ((isRaw && body.length !== width * height * 4) || (!isRaw && !looksLikeJpeg)) {
+      res.status(400).send('Invalid frame');
+      return;
+    }
+
+    if (typeof roomId === 'string' && roomId.length > 0 && roomId.length <= 64) {
+      // Forget rooms that stopped posting, and cap the map: its keys come from the client.
+      const nowMs = Date.now();
+      if (activeVcamBridges.size > 256) {
+        for (const [key, seenAt] of activeVcamBridges) {
+          if (nowMs - seenAt > 60000) {
+            activeVcamBridges.delete(key);
+          }
+        }
+      }
+      if (activeVcamBridges.size < 1024 || activeVcamBridges.has(roomId)) {
+        activeVcamBridges.set(roomId, nowMs);
+      }
       if (format === 'raw') {
         if (!vcamShmBridge.isConnected()) {
           ensureVcamBridgeDaemon();
@@ -647,9 +688,12 @@ export function createServer(config, logger) {
       reqPath = '/viewer.html';
     }
 
-    if (publicDir) {
-      const diskFile = path.join(publicDir, reqPath.replace(/^\//, ''));
-      if (fs.existsSync(diskFile) && fs.statSync(diskFile).isFile()) {
+    if (publicDir && !reqPath.includes('\0')) {
+      // path.join/resolve collapse ".." AFTER express.static declined the request, so "/../../package.json" would
+      // otherwise escape public/. Serve only files that really live inside it.
+      const diskFile = path.resolve(publicDir, `.${reqPath}`);
+      const insidePublicDir = diskFile === publicDir || diskFile.startsWith(publicDir + path.sep);
+      if (insidePublicDir && fs.existsSync(diskFile) && fs.statSync(diskFile).isFile()) {
         res.sendFile(diskFile);
         return;
       }

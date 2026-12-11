@@ -55,10 +55,7 @@ export class RoomManager {
     // Validate mediaMode
     const normalizedMode = mediaMode === 'tunnel-relay' ? 'tunnel-relay' : 'webrtc';
 
-    // Check if socket is already in a room
-    if (this.socketToRoom.has(socketId)) {
-      this.leave(socketId);
-    }
+    const previousMembership = this.socketToRoom.get(socketId) || null;
 
     let room = this.rooms.get(roomId);
     if (!room) {
@@ -85,6 +82,26 @@ export class RoomManager {
       }
     }
 
+    // Decide whether this join is admissible BEFORE the socket leaves its current room: a refused join must not
+    // silently eject the socket from the room it is already in.
+    if (normalizedRole === 'sender') {
+      const admissionError = this._senderAdmissionError(room, socketId, options);
+      if (admissionError) {
+        return admissionError;
+      }
+    }
+
+    // Moving to another room (or switching role) leaves the old membership first. The caller gets it back as
+    // previousMembership so it can run the same teardown as an explicit room:leave.
+    let leftMembership = null;
+    if (previousMembership && (previousMembership.roomId !== roomId || previousMembership.role !== normalizedRole)) {
+      leftMembership = this.leave(socketId);
+      if (!this.rooms.has(roomId)) {
+        // The socket was the last member of the very room it re-joins (role switch); keep the room object alive.
+        this.rooms.set(roomId, room);
+      }
+    }
+
     let evictedSenderId = null;
     if (normalizedRole === 'sender') {
       if (room.isStudio) {
@@ -95,12 +112,6 @@ export class RoomManager {
       } else {
         if (room.senderSocketId && room.senderSocketId !== socketId) {
           if (options && options.reconnect) {
-            if (room.senderToken && options.senderToken && options.senderToken !== room.senderToken) {
-              return { success: false, error: 'Unauthorized sender eviction: invalid sender token.' };
-            }
-            if (room.senderToken && !options.senderToken) {
-              return { success: false, error: 'Unauthorized sender eviction: senderToken required.' };
-            }
             evictedSenderId = room.senderSocketId;
             room.senderSocketIds.delete(evictedSenderId);
             this.socketToRoom.delete(evictedSenderId);
@@ -147,8 +158,32 @@ export class RoomManager {
       peerSocketId,
       peerSocketIds,
       evictedSenderId,
-      senderToken: room.senderToken || null
+      senderToken: room.senderToken || null,
+      previousMembership: leftMembership
     };
+  }
+
+  /**
+   * Why a sender may not take this room right now (pure check, no mutation).
+   * @param {Object} room
+   * @param {string} socketId
+   * @param {Object} [options]
+   * @returns {{ success: false, error: string, code?: string }|null}
+   */
+  _senderAdmissionError(room, socketId, options) {
+    if (room.isStudio || !room.senderSocketId || room.senderSocketId === socketId) {
+      return null;
+    }
+    if (!(options && options.reconnect)) {
+      return { success: false, error: 'Room already has an active sender.', code: 'SENDER_BUSY' };
+    }
+    if (room.senderToken && options.senderToken && options.senderToken !== room.senderToken) {
+      return { success: false, error: 'Unauthorized sender eviction: invalid sender token.' };
+    }
+    if (room.senderToken && !options.senderToken) {
+      return { success: false, error: 'Unauthorized sender eviction: senderToken required.' };
+    }
+    return null;
   }
 
   getRoom(roomId) {

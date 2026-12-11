@@ -30,6 +30,7 @@ export class ControlBridge {
     this.connected = false;
     this.authenticated = false;
     this.reconnectTimer = null;
+    this.reconnectAttempts = 0;
     this.isExplicitlyClosed = false;
 
     // Incoming buffer for line-delimited JSON
@@ -88,6 +89,7 @@ export class ControlBridge {
 
       const onConnectSuccess = () => {
         this.connected = true;
+        this.reconnectAttempts = 0;
         this.logger.info(`[CONTROL-BRIDGE] Connected to native helper at ${this.host}:${this.port}`);
 
         if (this.authToken) {
@@ -182,12 +184,18 @@ export class ControlBridge {
       return;
     }
 
+    // Back off 2s, 4s, 8s ... up to 30s while the helper is absent, instead of retrying forever at a fixed pace.
+    const delayMs = Math.min(30000, 2000 * (2 ** Math.min(this.reconnectAttempts, 4)));
+    this.reconnectAttempts += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (!this.isExplicitlyClosed && !this.connected) {
         this.connect().catch(() => {});
       }
-    }, 2000);
+    }, delayMs);
+    if (typeof this.reconnectTimer.unref === 'function') {
+      this.reconnectTimer.unref();
+    }
   }
 
   /**
@@ -251,7 +259,9 @@ export class ControlBridge {
 
     try {
       const payload = `${JSON.stringify(obj)}\n`;
-      return this.socket.write(payload);
+      // write() returns false on backpressure but the data is still queued, so that is not a delivery failure.
+      this.socket.write(payload);
+      return true;
     } catch (err) {
       this.logger.warn(`[CONTROL-BRIDGE] Failed to write to helper socket: ${err.message}`);
       return false;

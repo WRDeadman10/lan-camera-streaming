@@ -15,6 +15,7 @@ import { formatSenderStats } from './sender-stats.js';
 import { getChatManager } from './chat.js';
 import { renderRoster } from './participants-roster.js';
 import { setupMdnsWarningAndGuidance } from './mdns-detector.js';
+import { HelperTransport } from './helper-transport.js';
 
 let mdnsController = null;
 
@@ -39,6 +40,8 @@ let torchActive = false;
 let isStreamingRequested = false;
 let hasJoinedRoom = false;
 let isRejoining = false;
+// Viewers in the room according to the last roster; null until the first roster arrives (treated as "someone may watch").
+let roomViewerCount = null;
 let autoRejoinTimer = null;
 let watchdogInterval = null;
 let activeRoomId = null;
@@ -458,45 +461,32 @@ if (cameraResolutionSelect) {
   });
 }
 
-// Native Remote Desktop Control Helper Client (runs on System X)
-let helperPort = 8765;
-function isLocalhostOrigin() {
-  const h = window.location.hostname;
-  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
-}
+// Native Remote Desktop Control Helper Client (runs on System X, the PC that owns this browser).
+// The helper is always reached from the browser: directly at http://127.0.0.1:<port> (works for a local server and for a
+// remote one such as https://lan-camera.duckdns.org) or, only when the server shares this PC, through /api/helper/*.
+const helperTransport = new HelperTransport({
+  hostname: window.location.hostname,
+  fetchFn: (url, init) => window.fetch(url, init),
+  storage: (() => {
+    try {
+      return window.localStorage;
+    } catch {
+      return null;
+    }
+  })(),
+  getPin: () => (typeof accessPinInput !== 'undefined' && accessPinInput && accessPinInput.value.trim()) || (typeof activePin !== 'undefined' && activePin) || ''
+});
 function getHelperHttpUrl(path) {
-  if (!isLocalhostOrigin()) {
-    return `/api/helper${path}`;
-  }
-  return `http://127.0.0.1:${helperPort}${path}`;
+  return helperTransport.httpUrl(path);
 }
 function getHelperHeaders(includeJson = true) {
-  const headers = {};
-  if (includeJson) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (!isLocalhostOrigin()) {
-    const pin = (typeof accessPinInput !== 'undefined' && accessPinInput && accessPinInput.value.trim()) || (typeof activePin !== 'undefined' && activePin) || '123456';
-    headers['X-Access-Pin'] = pin;
-  }
-  return headers;
+  return helperTransport.headers(includeJson);
+}
+function getHelperFetchMode() {
+  return helperTransport.fetchMode();
 }
 function getHelperWsUrl() {
-  return `ws://127.0.0.1:${helperPort}`;
-}
-async function syncHelperPortFromServer() {
-  if (!isLocalhostOrigin()) {
-    return;
-  }
-  try {
-    const res = await fetch('/api/helper-info', { method: 'GET' });
-    if (res.ok) {
-      const info = await res.json().catch(() => ({}));
-      if (info && typeof info.port === 'number' && info.port > 0 && info.port <= 65535) {
-        helperPort = info.port;
-      }
-    }
-  } catch {}
+  return helperTransport.wsUrl();
 }
 let nativeScreenServiceRunning = false;
 
@@ -570,37 +560,78 @@ function updateHelperUIState(isRunning) {
   }
 }
 
-async function checkControlHelperRunning() {
-  await syncHelperPortFromServer();
+let lastHelperRouteLogged = '';
+let colocationChecked = false;
+let helperAuthRequested = false;
+
+async function determineServerRelay() {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1200);
-    const res = await fetch(getHelperHttpUrl('/health'), {
-      method: 'GET',
-      mode: isLocalhostOrigin() ? 'cors' : 'same-origin',
-      signal: controller.signal
-    });
-    clearTimeout(timer);
-    if (res.ok) {
-      const data = await res.json().catch(() => ({}));
-      if (data && data.nativeStream) {
-        nativeScreenServiceRunning = Boolean(data.nativeStream.running && (data.nativeStream.roomJoined || data.nativeStream.owner === 'other'));
-        if (btnNativeScreenService) {
-          btnNativeScreenService.textContent = nativeScreenServiceRunning
-            ? '⏹ Stop Background Screen Service'
-            : '▶ Start Background Screen Service';
-        }
-      }
-      return Boolean(data && data.status === 'ok');
+    const res = await fetch('/api/network-info');
+    if (!res.ok) {
+      return false;
     }
-    return false;
+    const info = await res.json();
+    if (!info || info.hosted === true || info.controlBridge !== true) {
+      return false;
+    }
+    return Boolean(await fetchLocalServerOrigin());
   } catch {
     return false;
   }
 }
 
+async function checkControlHelperRunning(force = false) {
+  const route = await helperTransport.detect({ force });
+  const routeKey = `${route.mode}:${route.port}`;
+  if (routeKey !== lastHelperRouteLogged) {
+    lastHelperRouteLogged = routeKey;
+    if (route.mode === 'direct') {
+      logDiagnostic(`[CONTROL-HELPER] Helper found on this PC at 127.0.0.1:${route.port} (the page talks to it directly, so the server can be anywhere).`, 'INFO');
+    } else if (route.mode === 'proxy') {
+      logDiagnostic('[CONTROL-HELPER] Helper reached through the server on this PC (direct loopback access is blocked by the browser).', 'INFO');
+    } else {
+      logDiagnostic('[CONTROL-HELPER] No helper answered on 127.0.0.1:8765-8785 of this PC. Start it with "Launch Helper", or allow this site to access local network devices in the browser.', 'WARN');
+    }
+  }
+  if (route.mode !== 'direct' && route.mode !== 'proxy') {
+    return false;
+  }
+  if (!route.authorized) {
+    // The helper is running but has not been told this site may use it. Ask once; the helper shows a dialog on this PC.
+    if (!helperAuthRequested) {
+      helperAuthRequested = true;
+      showToast('Approve the request in the LAN Camera helper window on this PC to let this page use it.', 'info');
+      logDiagnostic(`[CONTROL-HELPER] The helper has not allowed ${window.location.origin} yet; waiting for approval on this PC.`, 'WARN');
+      const outcome = await helperTransport.authorize();
+      if (outcome.authorized) {
+        logDiagnostic('[CONTROL-HELPER] Helper access approved.', 'INFO');
+        return checkControlHelperRunning(true);
+      }
+      showToast('The helper did not allow this site. Click "Launch Helper" to ask again.', 'error');
+      logDiagnostic('[CONTROL-HELPER] Helper access was refused or timed out.', 'ERROR');
+    }
+    return false;
+  }
+  if (!colocationChecked) {
+    colocationChecked = true;
+    // May the server relay input to this PC's helper? Only if it runs on this PC and has its helper bridge enabled.
+    determineServerRelay().then((allowed) => helperTransport.markServerColocated(allowed)).catch(() => {});
+  }
+  const data = route.health;
+  if (data && data.nativeStream) {
+    nativeScreenServiceRunning = Boolean(data.nativeStream.running && (data.nativeStream.roomJoined || data.nativeStream.owner === 'other'));
+    if (btnNativeScreenService) {
+      btnNativeScreenService.textContent = nativeScreenServiceRunning
+        ? '⏹ Stop Background Screen Service'
+        : '▶ Start Background Screen Service';
+    }
+  }
+  return true;
+}
+
 function connectHelperWebSocket() {
-  if (!isLocalhostOrigin()) {
+  // The WebSocket is a strictly ordered fast path to a helper on this PC; the proxy route has no WebSocket.
+  if (!helperTransport.isDirect()) {
     return;
   }
   if (helperWs && (helperWs.readyState === WebSocket.OPEN || helperWs.readyState === WebSocket.CONNECTING)) {
@@ -643,7 +674,7 @@ async function probeControlHelper(autoLaunch = false) {
     const pollIntervals = [1000, 1500, 2000];
     let attempt = 0;
     const pollNext = async () => {
-      const active = await checkControlHelperRunning();
+      const active = await checkControlHelperRunning(true);
       if (active) {
         helperCheckInProgress = false;
         updateHelperUIState(true);
@@ -674,12 +705,33 @@ function flushHttpInput(inputEvent) {
     method: 'POST',
     headers: getHelperHeaders(true),
     body: JSON.stringify(inputEvent),
-    mode: isLocalhostOrigin() ? 'cors' : 'same-origin'
+    mode: getHelperFetchMode()
   }).catch(() => {});
+}
+
+// What a remote controller may do on this PC: pointer and keyboard only. Emergency stop belongs to the person sitting
+// here, and typed text is bounded.
+const ControllerEventTypes = new Set([
+  'mouse_move', 'mouse_move_relative', 'mouse_down', 'mouse_up', 'mouse_click', 'mouse_wheel',
+  'key_down', 'key_up', 'key_tap', 'text', 'release_all', 'set_display_bounds'
+]);
+
+/**
+ * Let go of every key and mouse button the remote controller may be holding. The server cannot do this on a hosted
+ * deployment (it has no helper), so the page that owns the helper does it when the controller leaves or drops.
+ */
+function releaseHostInputs() {
+  if (controlToggle && controlToggle.checked) {
+    forwardInputToLocalHelper({ type: 'release_all' });
+  }
 }
 
 function forwardInputToLocalHelper(inputEvent) {
   if (!inputEvent || !controlToggle || !controlToggle.checked) {
+    return;
+  }
+  if (typeof inputEvent.type !== 'string' || !ControllerEventTypes.has(inputEvent.type) ||
+    (inputEvent.type === 'text' && (typeof inputEvent.text !== 'string' || inputEvent.text.length > 1000))) {
     return;
   }
 
@@ -693,8 +745,10 @@ function forwardInputToLocalHelper(inputEvent) {
     }
   }
 
-  // Fast path 2: already-open Socket.IO WebSocket (avoids per-event HTTPS POST round-trips over zrok)
-  if (socket && socket.connected && hasJoinedRoom) {
+  // Fast path 2: already-open Socket.IO WebSocket avoids per-event HTTP round-trips. The server forwards it to ITS
+  // loopback helper, so it is only valid when the server runs on this PC (loopback page, tunnel to this PC, proxy
+  // route). On a remote server that loopback is the VM, which has no helper, and the input would be lost.
+  if (helperTransport.canRelayThroughServer() && socket && socket.connected && hasJoinedRoom) {
     socket.emit('control:local-input', inputEvent);
     return;
   }
@@ -821,12 +875,46 @@ function setupRemoteControlHandlers() {
 
   if (btnLaunchControlHelper) {
     btnLaunchControlHelper.addEventListener('click', () => {
+      helperAuthRequested = false; // a deliberate click may ask the helper for permission again
       launchControlHelperDeeplink(true);
       probeControlHelper(false);
       setTimeout(() => probeControlHelper(false), 1200);
       setTimeout(() => probeControlHelper(false), 2500);
     });
   }
+
+/**
+ * Server address the native sender must use. The helper is not a browser: "localhost" can resolve to ::1 there while
+ * the server only listens on IPv4, so loopback names are pinned to 127.0.0.1. A remote origin is passed through.
+ * @returns {string}
+ */
+function getServerUrlForHelper() {
+  try {
+    const url = new URL(window.location.origin);
+    if (url.hostname === 'localhost' || url.hostname === '[::1]') {
+      url.hostname = '127.0.0.1';
+    }
+    return url.origin;
+  } catch {
+    return window.location.origin;
+  }
+}
+
+/**
+ * Make sure the helper route is known before an action that needs it; tells the user when no helper answers.
+ * @returns {Promise<boolean>}
+ */
+async function ensureHelperRoute() {
+  if (!helperTransport.isDirect() && !helperTransport.isProxy()) {
+    await checkControlHelperRunning(true);
+  }
+  if (helperTransport.isDirect() || helperTransport.isProxy()) {
+    return true;
+  }
+  updateHelperUIState(false);
+  showToast('The control helper is not running on this PC. Click "Launch Helper" first (and allow local network access for this site if the browser asks).', 'error');
+  return false;
+}
 
 function buildIceUrlsForHelper(iceServers) {
   if (!Array.isArray(iceServers)) return [];
@@ -852,11 +940,14 @@ function buildIceUrlsForHelper(iceServers) {
   if (btnNativeScreenService) {
     btnNativeScreenService.addEventListener('click', async () => {
       try {
+        if (!(await ensureHelperRoute())) {
+          return;
+        }
         if (nativeScreenServiceRunning) {
           const res = await fetch(getHelperHttpUrl('/screen/stop'), {
             method: 'POST',
             headers: getHelperHeaders(false),
-            mode: isLocalhostOrigin() ? 'cors' : 'same-origin'
+            mode: getHelperFetchMode()
           });
           if (res.ok) {
             nativeScreenServiceRunning = false;
@@ -869,10 +960,10 @@ function buildIceUrlsForHelper(iceServers) {
           const iceUrls = buildIceUrlsForHelper(cachedIceServers);
           const res = await fetch(getHelperHttpUrl('/screen/start'), {
             method: 'POST',
-            mode: isLocalhostOrigin() ? 'cors' : 'same-origin',
+            mode: getHelperFetchMode(),
             headers: getHelperHeaders(true),
             body: JSON.stringify({
-              serverUrl: window.location.origin,
+              serverUrl: getServerUrlForHelper(),
               roomId,
               pin,
               iceUrls,
@@ -899,6 +990,9 @@ function buildIceUrlsForHelper(iceServers) {
   if (btnDisconnectRdp) {
     btnDisconnectRdp.addEventListener('click', async () => {
       try {
+        if (!(await ensureHelperRoute())) {
+          return;
+        }
         // Persist native Background Screen Service config (autoStart: true) BEFORE tscon runs,
         // so the Console session worker starts streaming cleanly once RDP transfers to Console.
         if (isStreamingActive() && sourceSelect && sourceSelect.value === 'screen') {
@@ -909,10 +1003,10 @@ function buildIceUrlsForHelper(iceServers) {
           const iceUrls = buildIceUrlsForHelper(cachedIceServers);
           const prepRes = await fetch(getHelperHttpUrl('/screen/prepare'), {
             method: 'POST',
-            mode: isLocalhostOrigin() ? 'cors' : 'same-origin',
+            mode: getHelperFetchMode(),
             headers: getHelperHeaders(true),
             body: JSON.stringify({
-              serverUrl: window.location.origin,
+              serverUrl: getServerUrlForHelper(),
               roomId,
               pin,
               iceUrls,
@@ -939,7 +1033,7 @@ function buildIceUrlsForHelper(iceServers) {
         const res = await fetch(getHelperHttpUrl('/rdp/disconnect-to-console'), {
           method: 'POST',
           headers: getHelperHeaders(false),
-          mode: isLocalhostOrigin() ? 'cors' : 'same-origin'
+          mode: getHelperFetchMode()
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.success) {
@@ -1808,6 +1902,38 @@ async function obtainStreamForCurrentSource() {
   throw new Error(`Unknown source choice: ${sourceChoice}`);
 }
 
+/**
+ * Opening a new camera stops the old one first, so when the new one cannot be opened (unplugged, in use, permission)
+ * the stream would stay dead while the page still says Live. Put the default camera back and hand its track to the
+ * viewers. Screen capture cannot be re-requested without a click, so only a webcam is restored.
+ */
+async function recoverCaptureAfterFailedSwitch() {
+  const sourceChoice = sourceSelect ? sourceSelect.value : 'webcam';
+  if (cameraManager.currentStream || sourceChoice !== 'webcam') {
+    return;
+  }
+  logDiagnostic('[RECOVERY] The requested camera could not be opened; restoring the default camera so the stream keeps running.', 'WARN');
+  try {
+    const stream = await cameraManager.startCapture({ width: 1280, height: 720, frameRate: 30, withAudio: false });
+    localVideo.srcObject = stream;
+    await localVideo.play().catch(() => {});
+    const videoTrack = stream.getVideoTracks()[0];
+    if (videoTrack) {
+      for (const peer of viewerPeers.values()) {
+        const videoSender = peer.peerConnection && peer.peerConnection.getSenders()
+          .find((candidate) => (candidate.track && candidate.track.kind === 'video') || candidate.track === null);
+        if (videoSender) {
+          await videoSender.replaceTrack(videoTrack).catch(() => {});
+        }
+      }
+    }
+    showInfo('The requested camera is unavailable; using the default camera instead.');
+  } catch (err) {
+    showError(`Could not restore a camera: ${err.message}`);
+    logDiagnostic(`[RECOVERY] Restoring the default camera failed: ${err.message}`, 'ERROR');
+  }
+}
+
 async function applyDynamicSourceChange() {
   if (!isStreamingActive() || isSwitchingSource) {
     return;
@@ -1924,6 +2050,12 @@ async function applyDynamicSourceChange() {
     }
     showError(`Failed to switch source: ${err.message}`);
     logDiagnostic(`Source switch failed: ${err.message}`, 'ERROR');
+    // starting a capture stops the previous one first, so a failed switch can leave viewers with a frozen picture
+    if (!cameraManager.currentStream && isStreamingRequested) {
+      setTimeout(() => {
+        recoverCaptureAfterFailedSwitch().catch(() => {});
+      }, 0);
+    }
   } finally {
     isSwitchingSource = false;
   }
@@ -2059,6 +2191,9 @@ if (viewerPeers.size > 0) {
     // Once permission is granted, populate detailed device labels if available
     await populateCameraDevices();
   } catch (err) {
+    // Capture failed: this page is not streaming. Leaving the flag set made a later tab-focus or "online" event rejoin the
+    // room as a sender with no media (viewers saw a black stream).
+    isStreamingRequested = false;
     updateStatus('error', 'Camera Error');
     showError(err.message);
     logDiagnostic(`Camera capture failed: ${err.message}`, 'ERROR');
@@ -2225,11 +2360,16 @@ async function rejoinRoomAsSender() {
     senderToken: activeSenderToken
   };
 
-  socket.emit('room:join', joinPayload, async (response) => {
+  // Socket.IO never calls the acknowledgement of an emit that was sent just before the connection dropped, which used to
+  // leave isRejoining set forever and every later rejoin silently ignored. A timeout turns that into a normal failure.
+  socket.timeout(8000).emit('room:join', joinPayload, async (timeoutError, response) => {
     isRejoining = false;
 
     if (!isStreamingRequested) {
       return;
+    }
+    if (timeoutError) {
+      response = null;
     }
 
     if (!response || !response.success) {
@@ -2367,6 +2507,10 @@ function getConnectedViewerCount() {
     }
   }
   return count;
+}
+
+function viewerPeerCountForTunnel() {
+  return roomViewerCount === null ? 1 : roomViewerCount;
 }
 
 function updateStreamingStatus() {
@@ -2565,6 +2709,7 @@ function setupSocketListeners() {
 
   socket.on('disconnect', (reason) => {
     logDiagnostic(`[SOCKET] Disconnected from signaling server (${reason})`, 'WARN');
+    isRejoining = false;
     stopStatsPolling();
     if (isStreamingRequested) {
       logDiagnostic(`[AutoReconnect] Unexpected disconnection (${reason}). Auto-reconnecting in background...`, 'WARN');
@@ -2615,6 +2760,7 @@ function setupSocketListeners() {
     const viewersRoster = document.getElementById('viewersRoster');
     const viewersCount = document.getElementById('viewersCount');
     const viewerCount = renderRoster(viewersRoster, payload, socket.id, 'sender');
+    roomViewerCount = viewerCount;
     if (viewersCount) {
       viewersCount.textContent = String(viewerCount);
     }
@@ -2774,6 +2920,7 @@ function setupSocketListeners() {
 
   socket.on('control:controller-left', (data) => {
     logDiagnostic(`[CONTROL] Controller left: ${data.controllerId} (${data.reason})`, 'INFO');
+    releaseHostInputs();
     if (activeControllerId === data.controllerId) {
       activeControllerId = null;
     }
@@ -2786,6 +2933,7 @@ function setupSocketListeners() {
 
   socket.on('control:controller-disconnected', (data) => {
     logDiagnostic(`[CONTROL] Controller disconnected: ${data.controllerId} (inGrace: ${Boolean(data.inGrace)})`, 'WARN');
+    releaseHostInputs();
     updateControlUIState({
       hasController: true,
       controllerId: data.controllerId,
@@ -2801,6 +2949,7 @@ function setupSocketListeners() {
       activeControllerId = data.controllerId;
     } else if (data.hasController === false) {
       activeControllerId = null;
+      releaseHostInputs();
     }
     updateControlUIState(data);
     if (data.enabled) {
@@ -2820,6 +2969,10 @@ function setupSocketListeners() {
     }
     if (!activeControllerId) {
       logDiagnostic('[CONTROL] Blocked signaling input: no active controller lease.', 'WARN');
+      return;
+    }
+    if (data && data.injected === true) {
+      // The server shares this PC with the helper and already delivered the event; replaying it would double every click.
       return;
     }
     forwardInputToLocalHelper(inputEvent);
@@ -2950,7 +3103,7 @@ function startMjpegFrameLoop() {
       }
       blob.arrayBuffer().then((buffer) => {
         if (buffer.byteLength <= MjpegMaxFrameBytes) {
-          socket.emit('mjpeg:frame', buffer);
+          socket.volatile.emit('mjpeg:frame', buffer);
         } else {
           logDiagnostic(`[MJPEG] Skipped oversized frame (${Math.round(buffer.byteLength / 1024)} KB).`, 'WARN');
         }
@@ -3005,7 +3158,9 @@ function startTunnelFrameLoop() {
   logDiagnostic(`Starting experimental tunnel relay loop: ${targetWidth}x${targetHeight} @ ${targetFps} FPS (Q=${targetQuality})`);
 
   tunnelInterval = setInterval(() => {
-    if (!socket || !localVideo || !cameraManager.currentStream || localVideo.readyState < 2 || tunnelIsEncoding) {
+    // Nothing is queued while offline (a backlog of frames used to flush on reconnect), and nothing is uploaded
+    // when no viewer is present, which would otherwise keep consuming tunnel quota.
+    if (!socket || !socket.connected || !localVideo || !cameraManager.currentStream || localVideo.readyState < 2 || tunnelIsEncoding || viewerPeerCountForTunnel() === 0) {
       return;
     }
 
@@ -3023,7 +3178,7 @@ function startTunnelFrameLoop() {
           if (buffer.byteLength > TunnelMaxFrameBytes) {
             logDiagnostic(`[Tunnel] Skipped frame of ${Math.round(buffer.byteLength / 1024)} KB (limit ${Math.round(TunnelMaxFrameBytes / 1024)} KB). Lower the tunnel resolution or JPEG quality.`, 'WARN');
           } else {
-            socket.emit('tunnel:frame', buffer);
+            socket.volatile.emit('tunnel:frame', buffer);
             tunnelFramesSent += 1;
             tunnelBytesSent += buffer.byteLength;
           }
@@ -3070,6 +3225,7 @@ function stopTunnelFrameLoop() {
 }
 
 function stopSession() {
+  roomViewerCount = null;
   logDiagnostic('Stopping stream and releasing camera...');
   stopWatchdog();
   if (autoRejoinTimer) {
@@ -3380,7 +3536,7 @@ const chkIncludePin = document.getElementById('chkIncludePinInLink');
 if (chkIncludePin) {
   chkIncludePin.addEventListener('change', () => {
     if (hasJoinedRoom && currentRoomId) {
-      updateViewerShareCard(currentRoomId, currentAccessPin);
+      updateViewerShareCard(currentRoomId, activePin);
     }
   });
 }

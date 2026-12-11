@@ -120,7 +120,8 @@ describe('Viewer Layout and Reconnect Memory Verification', () => {
     const { initializeVersionBadge } = await import('../src/public/js/ui-utils.js');
     const { getAppVersion } = await import('../src/server/version.js');
 
-    assert.equal(getAppVersion(), '1.0.37');
+    const expectedVersion = getAppVersion();
+    assert.match(expectedVersion, /^\d+\.\d+\.\d+/);
 
     const dom = new JSDOM('<!DOCTYPE html><html><body><span class="brand-version" id="appVersionBadge"></span></body></html>');
     global.window = dom.window;
@@ -131,18 +132,18 @@ describe('Viewer Layout and Reconnect Memory Verification', () => {
       if (url === '/api/version') {
         return {
           ok: true,
-          json: async () => ({ version: '1.0.37' })
+          json: async () => ({ version: expectedVersion })
         };
       }
       return { ok: false };
     };
 
     const ver = await initializeVersionBadge();
-    assert.equal(ver, '1.0.37');
+    assert.equal(ver, expectedVersion);
 
     const badge = dom.window.document.getElementById('appVersionBadge');
-    assert.equal(badge.textContent, 'v1.0.37');
-    assert.equal(badge.getAttribute('title'), 'LAN Camera Streaming v1.0.37');
+    assert.equal(badge.textContent, `v${expectedVersion}`);
+    assert.equal(badge.getAttribute('title'), `LAN Camera Streaming v${expectedVersion}`);
   });
 });
 

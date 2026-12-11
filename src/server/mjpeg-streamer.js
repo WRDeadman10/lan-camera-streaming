@@ -44,6 +44,7 @@ export class MjpegStreamer {
       'Pragma': 'no-cache',
       'Expires': '0',
       'Connection': 'close',
+      'X-Accel-Buffering': 'no', // nginx would otherwise buffer the endless multipart body and stall consumers
       'Access-Control-Allow-Origin': '*'
     });
     if (typeof res.flushHeaders === 'function') {

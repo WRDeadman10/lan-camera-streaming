@@ -223,7 +223,10 @@
         if (netRes.ok) {
           const netData = await netRes.json();
           if (localViewerInline) {
-            localViewerInline.textContent = `${netData.protocol}://localhost:${netData.port}/viewer`;
+            // A hosted server is not on this PC, so "localhost" would point nowhere: use the address the page came from.
+            localViewerInline.textContent = netData.hosted
+              ? `${window.location.origin}/viewer`
+              : `${netData.protocol}://localhost:${netData.port}/viewer`;
           }
         }
       } catch (e) {}

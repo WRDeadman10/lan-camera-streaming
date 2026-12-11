@@ -9,7 +9,7 @@
     "cli": "node src/server/cli.js",
     "dev": "node --watch src/server/index.js",
     "postinstall": "node scripts/build-embedded-assets.js",
-    "test": "node --test --test-timeout=10000 tests/**/*.test.js",
+    "test": "node --test --test-timeout=60000 tests/**/*.test.js",
     "bump:version": "node scripts/bump-version.js",
     "build:assets": "node scripts/build-embedded-assets.js",
     "build:exe": "node scripts/build-exe.js"

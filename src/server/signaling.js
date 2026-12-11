@@ -9,10 +9,18 @@ import { TunnelRelay } from './tunnel-relay.js';
 import { RemoteControlManager } from './remote-control-manager.js';
 import { ControlBridge } from './control-bridge.js';
 
+// Input event types a remote controller (viewer) may send. Host-side safety controls are deliberately absent.
+const ControllerEventTypes = new Set([
+  'mouse_move', 'mouse_move_relative', 'mouse_down', 'mouse_up', 'mouse_click', 'mouse_wheel',
+  'key_down', 'key_up', 'key_tap', 'text', 'release_all', 'set_display_bounds'
+]);
+
 function getClientIp(socket, trustProxy) {
   if (trustProxy && socket.handshake && socket.handshake.headers && socket.handshake.headers['x-forwarded-for']) {
-    const forwarded = socket.handshake.headers['x-forwarded-for'].split(',')[0].trim();
-    if (forwarded) return forwarded;
+    // The reverse proxy APPENDS the address it saw, so the right-most entry is the trustworthy one (the same hop that
+    // Express's "trust proxy = 1" uses). The left-most entries are whatever the client chose to send.
+    const hops = String(socket.handshake.headers['x-forwarded-for']).split(',').map((hop) => hop.trim()).filter(Boolean);
+    if (hops.length > 0) return hops[hops.length - 1];
   }
   return (socket.handshake && socket.handshake.address) || (socket.conn && socket.conn.remoteAddress) || '127.0.0.1';
 }
@@ -30,7 +38,11 @@ export function setupSignaling(httpServer, config, logger) {
     authToken: config.controlHelperToken || '',
     logger
   });
-  controlBridge.connect().catch(() => {});
+  // The helper lives on the user's PC. A server on another machine (e.g. a Linux VM) never has one on its own loopback,
+  // so it does not even try; the sender page then reaches its own helper directly from the browser.
+  if (config.enableControlBridge !== false) {
+    controlBridge.connect().catch(() => {});
+  }
 
   if (httpServer && typeof httpServer.on === 'function') {
     httpServer.on('close', () => {
@@ -47,7 +59,18 @@ export function setupSignaling(httpServer, config, logger) {
     maxHttpBufferSize: 1e6 // 1 MB limit to accommodate binary JPEG frames (<=500KB)
   });
 
-  const failedAttempts = new Map(); // socketId -> { count: number, blockedUntil: number }
+  const failedAttempts = new Map(); // client address -> { count, blockedUntil, lastAttemptAt }
+
+  // Forget old failure records so a long-running server (days of uptime on a VM) does not accumulate one per visitor.
+  const failedAttemptSweep = setInterval(() => {
+    const cutoff = Date.now() - 10 * 60 * 1000;
+    for (const [key, entry] of failedAttempts) {
+      if (entry.blockedUntil <= Date.now() && entry.lastAttemptAt < cutoff) {
+        failedAttempts.delete(key);
+      }
+    }
+  }, 60 * 1000);
+  failedAttemptSweep.unref();
 
   // A viewer's chosen video priority is kept server-side so a sender that joins (or restarts) later still learns it
   const QualityModes = new Set(['fps', 'resolution', 'both']);
@@ -142,7 +165,9 @@ export function setupSignaling(httpServer, config, logger) {
         const { roomId, role, pin, mediaMode, reconnect, senderToken } = payload;
         const clientIp = getClientIp(socket, config.trustProxy);
         const targetRoom = typeof roomId === 'string' ? roomId.trim() : 'global';
-        const throttleKey = `${clientIp}:${targetRoom}`;
+        // Keyed by address only: including the (attacker-chosen) room id let one client dodge the limit by guessing
+        // each PIN against a fresh room name.
+        const throttleKey = clientIp;
         const record = failedAttempts.get(throttleKey);
         if (record && record.blockedUntil > now) {
           const waitSecs = Math.ceil((record.blockedUntil - now) / 1000);
@@ -173,9 +198,13 @@ export function setupSignaling(httpServer, config, logger) {
         });
 
         if (!result.success) {
-          const count = (record ? record.count : 0) + 1;
-          const blockedUntil = count >= 5 ? now + 30000 : 0; // block for 30s after 5 failures
-          failedAttempts.set(throttleKey, { count, blockedUntil, lastAttemptAt: now });
+          // Only wrong PINs count as brute-force attempts; "room busy" or "mode mismatch" are not guesses, and an
+          // auto-retrying sender page must not be able to lock itself (or everyone behind the same proxy) out.
+          if (result.error === 'Invalid access PIN') {
+            const count = (record && record.blockedUntil <= now && now - record.lastAttemptAt < 60000 ? record.count : 0) + 1;
+            const blockedUntil = count >= 5 ? now + 30000 : 0; // block for 30s after 5 failures
+            failedAttempts.set(throttleKey, { count, blockedUntil, lastAttemptAt: now });
+          }
 
           logger.warn(`Join room failed: ${result.error} (socket: ${socket.id}, key: ${throttleKey})`);
           if (typeof callback === 'function') callback(result);
@@ -185,8 +214,17 @@ export function setupSignaling(httpServer, config, logger) {
         // Reset failures on success
         failedAttempts.delete(throttleKey);
 
+        if (result.previousMembership) {
+          // The socket moved from another room (or switched role): clean that membership up like an explicit leave.
+          const previous = result.previousMembership;
+          teardownMembership({ roomId: previous.roomId, role: previous.role }, previous);
+        }
+
         if (result.evictedSenderId) {
           logger.info(`Evicting stale sender socket ${result.evictedSenderId} in room "${roomId}" for reconnected sender ${socket.id}`);
+          // Hand the control state to the new sender BEFORE the old socket disconnects; otherwise its disconnect looks
+          // like "the sender left" and wipes the session PIN and revokes the active controller on every reconnect.
+          remoteControlManager.setSenderSocket(roomId, socket.id);
           const staleSock = io.sockets.sockets.get(result.evictedSenderId);
           if (staleSock) {
             // Tell the old sender it was replaced so it stops instead of auto-rejoining and evicting the new sender back.
@@ -443,9 +481,19 @@ export function setupSignaling(httpServer, config, logger) {
         return;
       }
 
-      // Forward raw binary buffer directly to all authorized viewers
+      // Forward the frame to every viewer, but never queue behind a slow one: a viewer whose connection still holds
+      // unsent frames skips this one (it is a live picture, a stale frame is worthless) so memory stays bounded.
       for (const viewerId of room.viewerSocketIds) {
-        io.to(viewerId).emit('tunnel:frame', result.buffer);
+        const viewerSocket = io.sockets.sockets.get(viewerId);
+        if (!viewerSocket) {
+          continue;
+        }
+        const engineSocket = viewerSocket.conn;
+        const backlog = engineSocket && Array.isArray(engineSocket.writeBuffer) ? engineSocket.writeBuffer.length : 0;
+        if (backlog > 2 || (engineSocket && engineSocket.transport && engineSocket.transport.writable === false && backlog > 0)) {
+          continue;
+        }
+        viewerSocket.emit('tunnel:frame', result.buffer);
       }
     });
 
@@ -556,10 +604,9 @@ export function setupSignaling(httpServer, config, logger) {
     });
 
     // Leave room
-    socket.on('room:leave', () => {
-      forgetViewerQuality(socket.id);
-
-      const membership = roomManager.getMembership(socket.id);
+    // Everything that must happen when a socket stops being a member of a room, whether it left explicitly, moved to
+    // another room (room:join) or disconnected. membership is what it had; leaveResult is roomManager.leave()'s answer.
+    function teardownMembership(membership, leaveResult) {
       if (membership && membership.role === 'viewer') {
         const releaseRes = remoteControlManager.releaseLease(membership.roomId, socket.id);
         if (releaseRes.success) {
@@ -597,42 +644,47 @@ export function setupSignaling(httpServer, config, logger) {
         }
       }
 
-      participantNames.delete(socket.id);
-      const leaveResult = roomManager.leave(socket.id);
-      if (leaveResult) {
-        socket.leave(leaveResult.roomId);
-        logger.info(`Socket ${socket.id} left room "${leaveResult.roomId}"`);
-        broadcastParticipants(leaveResult.roomId);
-        if (leaveResult.role === 'sender') {
-          for (const vId of leaveResult.peerSocketIds) {
-            io.to(vId).emit('peer:left', { role: leaveResult.role, peerId: socket.id });
-          }
-          tunnelRelay.cleanRoom(leaveResult.roomId);
-          remoteControlManager.cleanRoom(leaveResult.roomId);
-          if (config.mjpegStreamer) {
-            config.mjpegStreamer.clearRoom(leaveResult.roomId);
-          }
-        } else {
-          if (leaveResult.peerSocketId) {
-            io.to(leaveResult.peerSocketId).emit('peer:left', { role: leaveResult.role, peerId: socket.id });
-          }
+      if (!leaveResult) {
+        return;
+      }
+      socket.leave(leaveResult.roomId);
+      logger.info(`Socket ${socket.id} left room "${leaveResult.roomId}"`);
+      broadcastParticipants(leaveResult.roomId);
+      if (leaveResult.role === 'sender') {
+        for (const vId of leaveResult.peerSocketIds) {
+          io.to(vId).emit('peer:left', { role: leaveResult.role, peerId: socket.id });
         }
-        if (leaveResult.isStudio) {
-          const roomObj = roomManager.getRoom(leaveResult.roomId);
-          const cameras = roomObj && roomObj.senderSocketIds ? Array.from(roomObj.senderSocketIds).map((id, idx) => ({
-            id,
-            label: `Camera ${idx + 1}`
-          })) : [];
-          io.to(leaveResult.roomId).emit('studio:cameras', { cameras });
+        tunnelRelay.cleanRoom(leaveResult.roomId);
+        remoteControlManager.cleanRoom(leaveResult.roomId);
+        if (config.mjpegStreamer) {
+          config.mjpegStreamer.clearRoom(leaveResult.roomId);
         }
-        if (!roomManager.getRoom(leaveResult.roomId)) {
-          roomChatHistories.delete(leaveResult.roomId);
-          remoteControlManager.cleanRoom(leaveResult.roomId);
-          if (config.mjpegStreamer) {
-            config.mjpegStreamer.clearRoom(leaveResult.roomId);
-          }
+      } else if (leaveResult.peerSocketId) {
+        io.to(leaveResult.peerSocketId).emit('peer:left', { role: leaveResult.role, peerId: socket.id });
+      }
+      if (leaveResult.isStudio) {
+        const roomObj = roomManager.getRoom(leaveResult.roomId);
+        const cameras = roomObj && roomObj.senderSocketIds ? Array.from(roomObj.senderSocketIds).map((id, idx) => ({
+          id,
+          label: `Camera ${idx + 1}`
+        })) : [];
+        io.to(leaveResult.roomId).emit('studio:cameras', { cameras });
+      }
+      if (!roomManager.getRoom(leaveResult.roomId)) {
+        roomChatHistories.delete(leaveResult.roomId);
+        remoteControlManager.cleanRoom(leaveResult.roomId);
+        if (config.mjpegStreamer) {
+          config.mjpegStreamer.clearRoom(leaveResult.roomId);
         }
       }
+    }
+
+    socket.on('room:leave', () => {
+      forgetViewerQuality(socket.id);
+      const membership = roomManager.getMembership(socket.id);
+      participantNames.delete(socket.id);
+      const leaveResult = roomManager.leave(socket.id);
+      teardownMembership(membership, leaveResult);
     });
 
     // Remote Desktop Control: Enable / Disable toggle by sender
@@ -646,9 +698,12 @@ export function setupSignaling(httpServer, config, logger) {
         }
         const { roomId, enabled, pin } = payload;
         const membership = roomManager.getMembership(socket.id);
-        const isAuthorizedSender = (membership && membership.roomId === roomId && membership.role === 'sender') ||
-          (pin && pin === config.accessPin);
-        if (!isAuthorizedSender) {
+        const isRoomSender = Boolean(membership && membership.roomId === roomId && membership.role === 'sender');
+        // The sender page may switch control on before it has joined the room; the shared access PIN is accepted for that
+        // one case only. A socket that already sits in a room as a viewer (or in another room) can never use it, and a
+        // not-yet-joined caller is never told the session PIN (the real sender receives it in its join acknowledgement).
+        const isPreJoinOwner = !membership && typeof pin === 'string' && pin === config.accessPin;
+        if (!isRoomSender && !isPreJoinOwner) {
           if (typeof callback === 'function') {
             callback({ success: false, error: 'Unauthorized. Only sender can toggle remote control.' });
           }
@@ -658,9 +713,12 @@ export function setupSignaling(httpServer, config, logger) {
         const res = remoteControlManager.setControlEnabled(roomId, enabled);
         let sessionPin = null;
         if (enabled) {
-          const requestedPin = typeof payload.sessionPin === 'string' ? payload.sessionPin : null;
+          const requestedPin = typeof payload.sessionPin === 'string' && isRoomSender ? payload.sessionPin : null;
           sessionPin = (requestedPin && remoteControlManager.setSessionPin(roomId, requestedPin)) ||
             remoteControlManager.getSessionPin(roomId) || remoteControlManager.generateSessionPin(roomId);
+          if (!isRoomSender) {
+            sessionPin = null;
+          }
         }
 
         if (res.revokedControllerId) {
@@ -699,10 +757,9 @@ export function setupSignaling(httpServer, config, logger) {
           }
           return;
         }
-        const { roomId, pin } = payload;
+        const { roomId } = payload;
         const membership = roomManager.getMembership(socket.id);
-        const isAuthorizedSender = (membership && membership.roomId === roomId && membership.role === 'sender') ||
-          (pin && pin === config.accessPin);
+        const isAuthorizedSender = Boolean(membership && membership.roomId === roomId && membership.role === 'sender');
         if (!isAuthorizedSender) {
           if (typeof callback === 'function') {
             callback({ success: false, error: 'Unauthorized. Only sender can regenerate PIN.' });
@@ -733,12 +790,12 @@ export function setupSignaling(httpServer, config, logger) {
           return;
         }
         const membership = roomManager.getMembership(socket.id);
-        const pin = payload.pin;
-        const isAuthorized = (membership && membership.role === 'sender') ||
-          (pin && pin === config.accessPin);
+        // The permanent password unlocks control of every room on this server, so only a streaming host may change it;
+        // knowing the shared access PIN (which every viewer has) is not enough.
+        const isAuthorized = Boolean(membership && membership.role === 'sender');
         if (!isAuthorized) {
           if (typeof callback === 'function') {
-            callback({ success: false, error: 'Unauthorized. Only sender can set control password.' });
+            callback({ success: false, error: 'Unauthorized. Start streaming as sender first, then set the control password.' });
           }
           return;
         }
@@ -770,10 +827,8 @@ export function setupSignaling(httpServer, config, logger) {
     socket.on('control:password:clear', (payload, callback) => {
       try {
         const cb = typeof callback === 'function' ? callback : (typeof payload === 'function' ? payload : null);
-        const pin = payload && typeof payload === 'object' && typeof payload.pin === 'string' ? payload.pin : null;
         const membership = roomManager.getMembership(socket.id);
-        const isAuthorized = (membership && membership.role === 'sender') ||
-          (pin && pin === config.accessPin);
+        const isAuthorized = Boolean(membership && membership.role === 'sender');
         if (!isAuthorized) {
           if (typeof cb === 'function') {
             cb({ success: false, error: 'Unauthorized.' });
@@ -946,10 +1001,16 @@ export function setupSignaling(httpServer, config, logger) {
         if (!membership || membership.roomId !== roomId) {
           return;
         }
+        // A remote controller may drive the pointer and keyboard but must not touch the host's safety controls:
+        // emergency_stop / reset_emergency_stop belong to the person sitting at the PC, and text input is bounded.
+        if (typeof event !== 'object' || !ControllerEventTypes.has(event.type) ||
+          (event.type === 'text' && (typeof event.text !== 'string' || event.text.length > 1000))) {
+          return;
+        }
 
         const isDirectController = membership.role === 'viewer' && remoteControlManager.isController(roomId, socket.id);
         const activeController = remoteControlManager.getActiveController(roomId);
-        const activeControllerId = activeController ? activeController.socketId : null;
+        const activeControllerId = activeController ? activeController.controllerSocketId : null;
         const isHostForwarding = Boolean(membership.role === 'sender' && activeControllerId);
 
         if (!isDirectController && !isHostForwarding) {
@@ -960,11 +1021,15 @@ export function setupSignaling(httpServer, config, logger) {
         if (effectiveControllerId) {
           remoteControlManager.touchController(roomId, effectiveControllerId);
         }
-        controlBridge.sendInput(event);
+
+        // A helper on THIS server's machine can be driven directly. When the server is remote (or has no helper) the
+        // event is only relayed, and the sender page, which runs on the PC being controlled, forwards it to its own
+        // helper. "injected" stops the sender page from replaying an event the server already delivered (double click).
+        const injected = controlBridge.isConnected() && controlBridge.sendInput(event);
 
         const room = roomManager.getRoom(roomId);
         if (room && room.senderSocketId && isDirectController) {
-          io.to(room.senderSocketId).emit('control:input', { event, controllerId: socket.id });
+          io.to(room.senderSocketId).emit('control:input', { event, controllerId: socket.id, injected: Boolean(injected) });
         }
       } catch (err) {
         logger.error(`Error in control:input: ${err.message}`);
@@ -978,7 +1043,14 @@ export function setupSignaling(httpServer, config, logger) {
         if (!membership || membership.role !== 'sender') {
           return;
         }
+        // Drives the helper on THIS server's PC, so only a sender whose host has switched remote control on may do it.
+        if (!remoteControlManager.isControlEnabled(membership.roomId)) {
+          return;
+        }
         if (!inputEvent || typeof inputEvent !== 'object') {
+          return;
+        }
+        if (config.enableControlBridge === false) {
           return;
         }
         if (!controlBridge.isConnected()) {
@@ -1212,7 +1284,13 @@ export function setupSignaling(httpServer, config, logger) {
           io.to(leaveResult.roomId).emit('studio:cameras', { cameras });
         }
         if (!roomManager.getRoom(leaveResult.roomId)) {
+          // Last member gone (e.g. the only viewer dropped after the sender): free everything keyed by the room id.
           roomChatHistories.delete(leaveResult.roomId);
+          tunnelRelay.cleanRoom(leaveResult.roomId);
+          remoteControlManager.cleanRoom(leaveResult.roomId);
+          if (config.mjpegStreamer) {
+            config.mjpegStreamer.clearRoom(leaveResult.roomId);
+          }
         }
       }
     });

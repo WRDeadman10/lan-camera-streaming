@@ -6,6 +6,7 @@
 
 import { showError, clearError, showInfo, clearInfo, updateStatus, logDiagnostic, parseCandidateSummary, setupDiagnosticsControls, setPathIndicator, describePath, isLocalHostname, fetchLocalServerOrigin, updateVitals, captureFrameSnapshot, copyTextToClipboard, setupCollapsibleDrawer, setupPasswordToggle, StreamRecorder, StreamTransformController, parseUrlStreamParams, buildShareUrl } from './ui-utils.js';
 import { WebRtcPeer } from './webrtc-peer.js';
+import { isLoopbackHostname } from './helper-transport.js';
 import { calculateVideoRenderBox, translateScreenCoordinates } from './control-coords.js';
 import { ZoomController } from './zoom-controller.js';
 import { MobileRemoteController } from './mobile-control.js';
@@ -319,34 +320,19 @@ async function resolveLocalVcamOrigin() {
   if (resolvedLocalVcamOrigin !== undefined) {
     return resolvedLocalVcamOrigin;
   }
-  if (isLocalHostname(window.location.hostname)) {
+  if (isLoopbackHostname(window.location.hostname)) {
     resolvedLocalVcamOrigin = window.location.origin;
     return resolvedLocalVcamOrigin;
   }
+  // Any other host (LAN IP, tunnel, cloud domain): the raw fast path is only valid when the server that served this
+  // page is verifiably the same process listening on this PC. A LAN IP can belong to another machine, and a cloud
+  // server (e.g. https://lan-camera.duckdns.org) never is; both then use the JPEG upload + driver pulls /stream.
   try {
-    const localOrigin = await fetchLocalServerOrigin();
-    if (localOrigin) {
-      const parsed = new URL(localOrigin);
-      const candidates = [localOrigin, `${parsed.protocol}//127.0.0.1:${parsed.port}`];
-      for (const candidate of candidates) {
-        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        const timer = controller ? setTimeout(() => controller.abort(), 1500) : null;
-        try {
-          const res = await fetch(`${candidate}/health`, controller ? { signal: controller.signal } : undefined);
-          if (res.ok) {
-            resolvedLocalVcamOrigin = candidate;
-            return resolvedLocalVcamOrigin;
-          }
-        } catch {
-          // Try next local candidate
-        } finally {
-          if (timer) clearTimeout(timer);
-        }
-      }
-    }
-  } catch {}
-  resolvedLocalVcamOrigin = null;
-  return null;
+    resolvedLocalVcamOrigin = await fetchLocalServerOrigin();
+  } catch {
+    resolvedLocalVcamOrigin = null;
+  }
+  return resolvedLocalVcamOrigin;
 }
 
 function getScaledVcamDimensions(srcW, srcH) {
@@ -358,9 +344,45 @@ function getScaledVcamDimensions(srcW, srcH) {
   return { w, h };
 }
 
+const VcamRemoteMinFrameIntervalMs = 66; // ~15 fps: JPEG frames go up to a remote server and back down to the driver
+const VcamUploadTimeoutMs = 2500;
+let lastVcamUploadAt = 0;
+let vcamRejectedCount = 0;
+
+/**
+ * POST one frame with a deadline, so one hung request cannot freeze the pump, and look at the answer: a rejected PIN
+ * (401) used to be ignored and the pump uploaded rejected frames forever without any message.
+ */
+function postVcamFrame(url, contentType, body) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), VcamUploadTimeoutMs) : null;
+  fetch(url, { method: 'POST', headers: { 'Content-Type': contentType }, body, signal: controller ? controller.signal : undefined })
+    .then((res) => {
+      if (res.ok) {
+        vcamRejectedCount = 0;
+        return;
+      }
+      vcamRejectedCount += 1;
+      if (vcamRejectedCount === 5) {
+        logDiagnostic(`[VCAM] The server keeps rejecting virtual camera frames (HTTP ${res.status}). Check the Access PIN and Room ID.`, 'ERROR');
+        stopVcamFramePump();
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (timer) clearTimeout(timer);
+      isVcamPumping = false;
+    });
+}
+
 function pumpVcamFrame() {
   if (isVcamPumping) return;
   if (!remoteVideo || remoteVideo.readyState < 2 || remoteVideo.paused || remoteVideo.ended) return;
+  if (!resolvedLocalVcamOrigin) {
+    const nowMs = performance.now();
+    if (nowMs - lastVcamUploadAt < VcamRemoteMinFrameIntervalMs) return;
+    lastVcamUploadAt = nowMs;
+  }
 
   const srcW = remoteVideo.videoWidth || 1280;
   const srcH = remoteVideo.videoHeight || 720;
@@ -379,15 +401,7 @@ function pumpVcamFrame() {
   if (resolvedLocalVcamOrigin) {
     try {
       const imageData = vcamCtx.getImageData(0, 0, w, h);
-      fetch(`${resolvedLocalVcamOrigin}/api/vcam/bridge-frame?room=${encodeURIComponent(roomId)}&pin=${encodeURIComponent(pin)}&format=raw&w=${w}&h=${h}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: imageData.data.buffer
-      })
-        .catch(() => {})
-        .finally(() => {
-          isVcamPumping = false;
-        });
+      postVcamFrame(`${resolvedLocalVcamOrigin}/api/vcam/bridge-frame?room=${encodeURIComponent(roomId)}&pin=${encodeURIComponent(pin)}&format=raw&w=${w}&h=${h}`, 'application/octet-stream', imageData.data.buffer);
       return;
     } catch {
       // Fall back to JPEG if getImageData fails
@@ -400,20 +414,21 @@ function pumpVcamFrame() {
       return;
     }
 
-    fetch(`/api/vcam/bridge-frame?room=${encodeURIComponent(roomId)}&pin=${encodeURIComponent(pin)}&w=${w}&h=${h}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'image/jpeg' },
-      body: blob
-    })
-      .catch(() => {})
-      .finally(() => {
-        isVcamPumping = false;
-      });
-  }, 'image/jpeg', 0.82);
+    postVcamFrame(`/api/vcam/bridge-frame?room=${encodeURIComponent(roomId)}&pin=${encodeURIComponent(pin)}&w=${w}&h=${h}`, 'image/jpeg', blob);
+  }, 'image/jpeg', resolvedLocalVcamOrigin === undefined || resolvedLocalVcamOrigin ? 0.82 : 0.75);
+}
+
+function stopVcamFramePump() {
+  if (vcamPumpingInterval) {
+    clearInterval(vcamPumpingInterval);
+    vcamPumpingInterval = null;
+  }
+  vcamRejectedCount = 0;
 }
 
 function startVcamFramePump() {
   if (vcamPumpingInterval) return;
+  vcamRejectedCount = 0;
   if (resolvedLocalVcamOrigin === undefined) {
     resolveLocalVcamOrigin().catch(() => {});
   }
@@ -436,7 +451,8 @@ if (btnSetWebcam) {
     if (localOrigin) {
       try {
         const parsed = new URL(localOrigin);
-        host = parsed.hostname;
+        // The driver is not a browser: "localhost" may resolve to ::1 there while the server listens on IPv4 only.
+        host = parsed.hostname === 'localhost' ? '127.0.0.1' : parsed.hostname;
         port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
       } catch {}
     }

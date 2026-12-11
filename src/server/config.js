@@ -13,6 +13,10 @@ ACCESS_PIN=123456
 CORS_ORIGIN=*
 TRUST_PROXY=false
 
+# Set HOSTED=true when this server runs on another machine than its users (cloud VM behind a domain).
+# It turns on TRUST_PROXY and turns off mDNS and RTSP unless you set them explicitly.
+HOSTED=false
+
 # STUN / TURN Configuration
 STUN_SERVERS=stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302
 TURN_SERVERS=
@@ -50,9 +54,23 @@ export function parseEnvContent(content) {
   return parsed;
 }
 
+/**
+ * Copy parsed .env values into the target environment. Real environment variables (systemd Environment=, docker -e,
+ * a shell export) win over a discovered .env file, as with every dotenv implementation; otherwise a deployment could
+ * never change ACCESS_PIN or TRUST_PROXY without editing the file. An explicitly named env file (--env) does override.
+ */
+function applyEnv(targetEnv, parsed, override) {
+  for (const [key, val] of Object.entries(parsed)) {
+    if (override || targetEnv[key] === undefined) {
+      targetEnv[key] = val;
+    }
+  }
+}
+
 export function loadEnvFile(customEnvPath = null, options = {}) {
   const targetEnv = options.targetEnv || process.env;
   const createIfMissing = options.createIfMissing ?? true;
+  const override = Boolean(customEnvPath) || options.override === true;
 
   if (customEnvPath) {
     const resolvedPath = path.resolve(customEnvPath);
@@ -61,9 +79,7 @@ export function loadEnvFile(customEnvPath = null, options = {}) {
     }
     const content = fs.readFileSync(resolvedPath, 'utf8');
     const parsed = parseEnvContent(content);
-    for (const [key, val] of Object.entries(parsed)) {
-      targetEnv[key] = val;
-    }
+    applyEnv(targetEnv, parsed, override);
     return { loaded: true, path: resolvedPath, created: false, parsed };
   }
 
@@ -78,9 +94,7 @@ export function loadEnvFile(customEnvPath = null, options = {}) {
       try {
         const content = fs.readFileSync(candidate, 'utf8');
         const parsed = parseEnvContent(content);
-        for (const [key, val] of Object.entries(parsed)) {
-          targetEnv[key] = val;
-        }
+        applyEnv(targetEnv, parsed, override);
         return { loaded: true, path: candidate, created: false, parsed };
       } catch {
         // Continue searching
@@ -95,9 +109,7 @@ export function loadEnvFile(customEnvPath = null, options = {}) {
     try {
       fs.writeFileSync(targetFile, DEFAULT_ENV_TEMPLATE, 'utf8');
       const parsed = parseEnvContent(DEFAULT_ENV_TEMPLATE);
-      for (const [key, val] of Object.entries(parsed)) {
-        targetEnv[key] = val;
-      }
+      applyEnv(targetEnv, parsed, override);
       return { loaded: true, path: targetFile, created: true, parsed };
     } catch {
       // Ignore write errors (e.g. read-only filesystem)
@@ -180,7 +192,11 @@ export function loadConfig(env = process.env) {
   const host = parseString(env.HOST, '0.0.0.0');
   const accessPin = parseString(env.ACCESS_PIN, '123456');
   const corsOrigin = parseString(env.CORS_ORIGIN, '*');
-  const trustProxy = parseBool(env.TRUST_PROXY, false);
+  // HOSTED=true on a server that runs on another machine than its users (e.g. a cloud VM behind a domain). Pages then
+  // never offer "localhost" viewer links or a local virtual-camera fast path that would point at the wrong machine, and
+  // the server assumes a reverse proxy in front of it and no LAN to advertise on.
+  const hosted = parseBool(env.HOSTED, false);
+  const trustProxy = parseBool(env.TRUST_PROXY, hosted);
   const logLevel = parseString(env.LOG_LEVEL, 'info').toLowerCase();
   const zrokToken = parseString(env.ZROK_TOKEN, '');
   const httpsCertPath = parseString(env.HTTPS_CERT_PATH, '');
@@ -195,8 +211,8 @@ export function loadConfig(env = process.env) {
   }
 
   const iceServers = parseIceServers(env);
-  const enableMdns = parseBool(env.ENABLE_MDNS, true);
-  const enableRtsp = parseBool(env.ENABLE_RTSP, true);
+  const enableMdns = parseBool(env.ENABLE_MDNS, !hosted);
+  const enableRtsp = parseBool(env.ENABLE_RTSP, !hosted);
   const rtspPort = parseInteger(env.RTSP_PORT, 8554, 1, 65535);
   const rtspHost = parseString(env.RTSP_HOST, '0.0.0.0');
   const enableVcamShmBridge = parseBool(env.ENABLE_VCAM_SHM_BRIDGE, process.platform === 'win32');
@@ -205,6 +221,10 @@ export function loadConfig(env = process.env) {
   const controlHelperHost = parseString(env.CONTROL_HELPER_HOST, '127.0.0.1');
   const controlHelperPort = parseInteger(env.CONTROL_HELPER_PORT, 8765, 1, 65535);
   const controlHelperToken = parseString(env.CONTROL_HELPER_TOKEN, '');
+  // Optional: let THIS server drive a helper on its own loopback (only meaningful when server and helper share a PC, and
+  // it lets anyone holding the access PIN reach that helper, so it is off by default). The browser normally talks to the
+  // helper on its own PC directly, which works for local and hosted servers alike.
+  const enableControlBridge = parseBool(env.ENABLE_CONTROL_BRIDGE, false);
 
   return {
     port,
@@ -227,6 +247,8 @@ export function loadConfig(env = process.env) {
     vcamShmHost,
     controlHelperHost,
     controlHelperPort,
-    controlHelperToken
+    controlHelperToken,
+    enableControlBridge,
+    hosted
   };
 }

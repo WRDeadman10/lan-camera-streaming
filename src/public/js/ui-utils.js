@@ -130,6 +130,37 @@ export function isLocalHostname(hostname) {
   return first === 127 || first === 10 || (first === 192 && second === 168) || (first === 172 && second >= 16 && second <= 31);
 }
 
+/**
+ * Probe a candidate origin and report whether it is the very same server process that served this page.
+ * @param {string} origin
+ * @param {string} instanceId
+ * @returns {Promise<boolean>}
+ */
+async function isSameServerInstance(origin, instanceId) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 1500) : null;
+  try {
+    const res = await fetch(`${origin}/health`, controller ? { signal: controller.signal } : undefined);
+    if (!res.ok) {
+      return false;
+    }
+    const data = await res.json();
+    return Boolean(data) && data.status === 'ok' && data.instanceId === instanceId;
+  } catch (err) {
+    return false;
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+/**
+ * Origin at which THIS PC reaches the server that served the page, or null when that server is not on this PC.
+ * A server on another machine (a cloud VM, another LAN host) must never be reported as "localhost": the port it
+ * listens on may host something unrelated here, and a virtual-camera fast path to it would deliver frames nowhere.
+ * @returns {Promise<string|null>}
+ */
 export async function fetchLocalServerOrigin() {
   try {
     const res = await fetch('/api/network-info');
@@ -137,7 +168,25 @@ export async function fetchLocalServerOrigin() {
       return null;
     }
     const data = await res.json();
-    return `${data.protocol}://localhost:${data.port}`;
+    if (data.hosted === true) {
+      return null;
+    }
+    const hostname = typeof window !== 'undefined' && window.location ? window.location.hostname : '';
+    const host = hostname.toLowerCase();
+    const isLoopbackPage = host === 'localhost' || host === '[::1]' || host.endsWith('.localhost') || /^127\./.test(host);
+    if (isLoopbackPage) {
+      return `${data.protocol}://localhost:${data.port}`;
+    }
+    if (!data.instanceId) {
+      return null;
+    }
+    for (const candidateHost of ['localhost', '127.0.0.1']) {
+      const candidate = `${data.protocol}://${candidateHost}:${data.port}`;
+      if (await isSameServerInstance(candidate, data.instanceId)) {
+        return candidate;
+      }
+    }
+    return null;
   } catch (err) {
     return null;
   }

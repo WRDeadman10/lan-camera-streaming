@@ -8,6 +8,7 @@ import { loadConfig } from '../src/server/config.js';
 import { Logger } from '../src/server/logger.js';
 import { createServer } from '../src/server/server.js';
 import { setupSignaling } from '../src/server/signaling.js';
+import { getAppVersion } from '../src/server/version.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -73,7 +74,10 @@ test('createServer exposes only scheme and port on /api/network-info', async () 
     const res = await fetch(`http://127.0.0.1:${address.port}/api/network-info`);
     assert.equal(res.status, 200);
     const json = await res.json();
-    assert.deepEqual(json, { protocol: 'http', port: 3002 });
+    assert.equal(json.protocol, 'http');
+    assert.equal(json.port, 3002);
+    assert.equal(json.hosted, false);
+    assert.match(json.instanceId, /^[0-9a-f-]{36}$/);
   } finally {
     await new Promise((resolve) => httpServer.close(resolve));
   }
@@ -94,7 +98,7 @@ test('createServer responds to /health and /api/config', async () => {
     assert.equal(healthRes.status, 200);
     const healthJson = await healthRes.json();
     assert.equal(healthJson.status, 'ok');
-    assert.equal(healthJson.version, '1.0.37');
+    assert.equal(healthJson.version, getAppVersion());
     assert.ok(typeof healthJson.uptime === 'number');
 
     // Check config endpoint
@@ -102,7 +106,7 @@ test('createServer responds to /health and /api/config', async () => {
     assert.equal(configRes.status, 200);
     const configJson = await configRes.json();
     assert.ok(Array.isArray(configJson.iceServers));
-    assert.equal(configJson.version, '1.0.37');
+    assert.equal(configJson.version, getAppVersion());
     // Verify ACCESS_PIN is not leaked
     assert.equal(configJson.accessPin, undefined);
 
@@ -110,7 +114,7 @@ test('createServer responds to /health and /api/config', async () => {
     const versionRes = await fetch(`${baseUrl}/api/version`);
     assert.equal(versionRes.status, 200);
     const versionJson = await versionRes.json();
-    assert.equal(versionJson.version, '1.0.37');
+    assert.equal(versionJson.version, getAppVersion());
   } finally {
     await new Promise((resolve) => httpServer.close(resolve));
   }
