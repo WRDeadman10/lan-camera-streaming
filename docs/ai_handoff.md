@@ -1,6 +1,6 @@
 # LAN Camera Streaming — AI Handoff
 
-Last updated: 2026-12-11. Another agent may continue from this file tomorrow: read it, then the docs listed under "Read before implementation". The Windows virtual camera driver is a separate repository mounted as the `vcam/` submodule; its handoff is `vcam/docs/ai_handoff.md`.
+Last updated: 2026-12-24. Another agent may continue from this file tomorrow: read it, then the docs listed under "Read before implementation". The Windows virtual camera driver is a separate repository mounted as the `vcam/` submodule; its handoff is `vcam/docs/ai_handoff.md`.
 
 ## Current status
 
@@ -101,6 +101,19 @@ Version: `package.json` is 1.0.45.
   - Verified 21/21 chat test suite passing (`tests/chat-signaling.test.js` and `tests/chat-ui.test.js`).
   - Verified embedded asset generation with 23 embedded files (`npm run build:assets`).
 - **Not verified:** Live manual end-to-end chat across two physical devices on separate Wi-Fi networks.
+
+## Modified files (2026-12-24: ADR-056, access PIN limits)
+
+- New `src/server/access-pin-guard.js`; used by `server.js` (`getPinRefusal`, `requireBridgePin`), `rtsp-server.js` and `signaling.js` (`control:enable`). `src/public/js/viewer.js` pauses the virtual camera upload on `429`.
+- Tests: `access-pin-guard`, `viewer-vcam-pump` (new). `npm test`: 583 tests pass.
+
+## Modified files (2026-12-24: ADR-055, session lifecycle audit)
+
+- `src/public/js/sender.js` (`sessionGeneration`, `isCurrentSession`, `discardStaleStream`, `stopOnPermanentJoinError`, `scheduleFailedViewerRepair`, `pagehide`/`pageshow`), `viewer.js` (`rejoinRoomAsViewer`, `resumeControlLease`, `connectedSenderId`, `pagehide`), `ui-utils.js` (`closeSocketOnPageLeave`).
+- `src/server/signaling.js` (heartbeat, `announceDeparture`, `announceLeaseExpiry`, studio offers, `control:enable` rule), `room-manager.js` (error codes, token ownership, `promotedSenderId`), `remote-control-manager.js` (empty credential is not a guess).
+- Tests: `room-lifecycle`, `sender-lifecycle` (new); `start-script` (longer bash deadline).
+- These edits share `sender.js`, `viewer.js` and `signaling.js` with the uncommitted clipboard sync work (ADR-054). Nothing is committed; the standalone exe has not been rebuilt.
+- Next recommended: live check on a phone and on the hosted server, then the open items of P4.28.
 
 ## Modified files (2026-12-11: ADR-053, GitHub release downloads)
 

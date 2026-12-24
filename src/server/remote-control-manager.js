@@ -477,6 +477,12 @@ export class RemoteControlManager {
       }
     }
 
+    // A page that only tries to resume its former lease sends no credential: that is not a guess, so it must not count
+    // towards the lockout.
+    if (typeof credential !== 'string' || credential.length === 0) {
+      return { success: false, error: 'Enter the control PIN or the permanent password.' };
+    }
+
     // Authenticate candidate credential against session PIN or permanent password
     const pinValid = this.verifySessionPin(roomId, credential);
     const passValid = !pinValid && this.verifyPermanentPassword(credential);

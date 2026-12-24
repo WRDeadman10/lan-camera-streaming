@@ -550,6 +550,17 @@ export class WebRtcPeer {
     return Boolean(this.controlDataChannel && this.controlDataChannel.readyState === 'open');
   }
 
+  /**
+   * Bytes queued in the control DataChannel's send buffer (clipboard transfers wait for it to drain before sending more).
+   * @returns {number}
+   */
+  getControlBufferedAmount() {
+    if (this.controlDataChannel && this.controlDataChannel.readyState === 'open') {
+      return this.controlDataChannel.bufferedAmount || 0;
+    }
+    return 0;
+  }
+
   close() {
     this._clearGraceTimer();
     if (this.controlDataChannel) {

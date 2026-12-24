@@ -647,13 +647,15 @@ To eliminate eye travel between the empty video viewport and the distant right s
 
 ### 23.3 Cryptographic Sender Reconnection Guard
 - **Sender Token Authority:** Upon first sender join, `RoomManager` generates a cryptographically random `senderToken` (`crypto.randomBytes(24).toString('hex')`).
+- **Token ownership (ADR-055):** The token belongs to the sender that currently owns the room. When the slot was free and another sender takes it, a new token is issued, so a departed sender cannot evict its successor. The page keeps its token in `sessionStorage` per room, which lets a reloaded tab reclaim its own room.
 - **Anti-Eviction Protection:** When a sender connects with `reconnect: true`, `joinRoom` enforces `options.senderToken === room.senderToken`. Unauthorized reconnect attempts without a valid token are rejected with `Unauthorized sender eviction: invalid sender token.`, preventing rogue clients from hijacking active camera or screen streams.
 
 ### 23.4 Endpoint Protection & Signaling Scope Isolation
 - **Virtual Camera Bridge Authentication:** `POST /api/vcam/bridge-frame` enforces access PIN verification (`req.query.pin` or `req.headers['x-access-pin']`), blocking unauthenticated frame injection into the virtual webcam pipeline.
 - **RTSP 1.0 Server Authentication:** `src/server/rtsp-server.js` mandates room validation and PIN authorization (`?pin=...` or HTTP Basic Auth) for `DESCRIBE`, `SETUP`, `PLAY`, and `TEARDOWN`, returning `401 Unauthorized` with `WWW-Authenticate: Basic realm="LAN Camera Streaming"` when credentials are missing or invalid.
 - **WebRTC Signaling Validation:** In `webrtc:answer` and `webrtc:ice-candidate`, `signaling.js` verifies that viewer-targeted sender IDs strictly belong to the room's registered sender (`room.senderSocketId` or `room.senderSocketIds`), preventing message injection across disparate sockets.
-- **Compound IP + Room Rate-Limiting:** PIN failure rate-limiting is keyed by compound `${clientIp}:${roomId}` with proxy awareness (`X-Forwarded-For`), persisting across socket disconnects to prevent brute-force attacks via socket cycling.
+- **Join Rate-Limiting:** 5 failed joins from one client address (proxy-aware, `X-Forwarded-For`) block that address for 30 s, across sockets and room names.
+- **PIN Guessing on HTTP and RTSP (ADR-056):** `src/server/access-pin-guard.js` counts different wrong PINs per address over `/stream`, `/snapshot`, `/api/helper/*`, `/api/vcam/bridge-frame`, RTSP and pre-join `control:enable`. Five within 60 s refuse the address for 30 s (HTTP `429`, RTSP `503`, both with `Retry-After`). Every new route that takes the access PIN must go through it.
 
 ### 23.5 Protocol RFC Compliance & Stream Quality
 - **MJPEG RFC 2046 Compliance:** Multipart MIME boundary in `mjpeg-streamer.js` is standardized to `boundary=frame`, correctly pairing with `--frame\r\n` boundary delimiters in payload bodies. Backpressure checks (`res.writableNeedDrain || res.destroyed`) drop frames to prevent heap exhaustion.
@@ -696,3 +698,67 @@ flowchart LR
 - **Input paths:** viewer -> DataChannel -> sender page -> helper (WebSocket, else HTTP); socket.io fallback -> server -> sender page (`control:input`, `injected` flag prevents replay when a co-located server already delivered it); optional server relay `control:local-input` only when the server shares the PC and has the bridge enabled.
 - **Virtual camera:** local server -> raw shared-memory fast path; hosted/LAN-other-machine -> JPEG upload (`POST /api/vcam/bridge-frame`, ~15 fps) and the driver pulls `/stream/<room>`.
 - Operational guide: `docs/deployment.md`.
+
+## 26. Clipboard Sync During Remote Control (ADR-054)
+
+Text and images are copied between the controlling viewer PC and the controlled host PC, in both directions, automatically, only while a viewer holds the control lease. No toast, no host switch (internal tool). Nothing is stored or logged on the server; the server and the sender page only relay opaque chunks.
+
+### 26.1 Wire message (identical on every hop)
+
+One JSON object per message, at most 64 KB:
+
+```json
+{ "type": "clipboard", "id": "k3f9a2", "kind": "text", "mime": "text/plain", "index": 0, "total": 3, "size": 70211, "data": "<base64 of this chunk's raw bytes>" }
+```
+
+- `kind` / `mime`: `text` -> `text/plain` (UTF-8 bytes) or `image` -> `image/png` (PNG file bytes).
+- `id`: transfer id, 1-32 characters from `[A-Za-z0-9_-]`, unique per transfer from one sender.
+- `index` (0-based) / `total`: chunk position and count (`total` 1..256). `size`: decoded size of the whole payload in bytes.
+- Raw chunk size is 32 KiB (so `data` is at most 43,692 base64 characters). All channels are ordered; receivers still accept chunks by `index`.
+- Limits (decoded): text <= 1 MiB, image <= 8 MiB, `total` <= 256, and the sum of chunk sizes must equal `size`. A violating transfer is dropped silently.
+- One open transfer per direction and sender: a chunk with a new `id` discards the unfinished older one; a transfer idle for 15 s is discarded.
+- Only the two ends reassemble (viewer page, helper). Relays (server, sender page) validate shape and forward unchanged.
+- Subscription message (control plane): `{ "type": "clipboard_subscribe", "enabled": true|false }`. The helper streams host clipboard changes only to connections that subscribed, and only changes made after subscribing (the existing host clipboard is never pushed on subscribe).
+
+### 26.2 Paths
+
+```mermaid
+flowchart LR
+    V[Viewer page] -- "DataChannel lancam-control (preferred)" --> SP[Sender page]
+    V -- "socket.io clipboard:sync (fallback)" --> SRV[(Server)] --> SP
+    SP -- "helper WebSocket (type clipboard)" --> H[remote-control-helper]
+    H -- "clipboard changes" --> SP
+    V -- "DataChannel (background screen service, no sender page)" --> H
+```
+
+- **Path A (sender page open):** viewer <-> sender page over the DataChannel, else `clipboard:sync` through the server (server accepts it only from the active controller towards the room's sender, and from the sender towards the active controller). The sender page forwards to/from the helper WebSocket and sends `clipboard_subscribe` itself from the lease events (it ignores `clipboard_subscribe` sent by the viewer).
+- **Path B (helper's own WebRTC sender, no page):** viewer <-> helper over the DataChannel; the viewer sends `clipboard_subscribe` when it acquires control and `enabled:false` when it releases.
+- Not supported: the HTTP-only helper fallback (proxy route) has no push channel, so no clipboard sync there.
+
+### 26.3 Host side (helper)
+
+- One process-wide clipboard service polls `GetClipboardSequenceNumber` (about every 250 ms) only while at least one connection is subscribed. It reads text (`CF_UNICODETEXT`) or, when no text exists, an image (registered `PNG` format, else `CF_DIBV5`/`CF_DIB` converted to PNG with WIC). Text wins when both exist.
+- Remote content is written back as `CF_UNICODETEXT`, or as registered `PNG` plus `CF_DIB`. The sequence number after the helper's own write is remembered so the write is not echoed back, and a content hash (FNV-1a 64) suppresses re-sending identical content.
+- Clipboard calls attach to the active input desktop first (same as input injection) so the background service works while the PC is locked or on a secure desktop where Windows allows it.
+
+### 26.4 Viewer side
+
+- `src/public/js/clipboard-sync.js` holds the shared protocol code (chunking, base64, reassembly with limits, hashing) used by the viewer and the sender page.
+- Active while `isControlActive`. Sends the local clipboard once when control is acquired (if non-empty), then whenever it changes: read on window focus, before forwarding a Ctrl/Cmd+C/X/V keystroke, and by a 1 s poll while the page is focused. Reads use the async Clipboard API, which needs a secure context (https, `localhost`, `127.0.0.1`) and the browser's clipboard permission; on plain `http://<LAN IP>` the viewer can still receive (via a hidden-textarea copy) but cannot read its own clipboard.
+- Incoming host content is written with the async Clipboard API; when the page is not focused the newest item is held and written on the next focus. The hash of what was just written is remembered so it is not sent back.
+
+### 26.5 Relay and lease contract
+
+- **Socket event `clipboard:sync`** (Socket.IO, both directions, payload carries one wire message from 26.1):
+  - viewer -> server: `{ roomId, msg }`. Accepted only when the socket is a member of `roomId` and is the current control-lease holder (`remoteControlManager.isController`). The server forwards `{ msg, controllerId }` to the room's sender socket.
+  - sender -> server: `{ roomId, msg }`. Accepted only from the room's sender and only while a controller is active. The server forwards `{ msg }` to the active controller's socket.
+  - The server validates the message shape (`type`, `id`, `kind`/`mime` pairing, integer `index`/`total`/`size` within the limits of 26.1, base64 `data` of at most 43,692 characters), forwards a sanitized copy containing only the known fields, rate-limits each socket by bytes per minute, never stores or logs payloads, and never relays `clipboard_subscribe`.
+- **Sender page rules:** a clipboard message from the viewer (DataChannel or `clipboard:sync`) is forwarded to the helper only while `controlToggle.checked`, a controller lease is active, and the sender id equals `activeControllerId`. Helper -> viewer messages go over the active controller's DataChannel when open, else `clipboard:sync`. The page sends `clipboard_subscribe{enabled:true}` to the helper WebSocket when a controller becomes active (and whenever the WebSocket (re)opens while one is), and `enabled:false` when the controller leaves, disconnects, control is disabled, or the page unloads.
+- **Native helper sender (path B) lease rule:** the helper tracks the active controller from the server events `control:controller-joined`, `control:controller-left` and `control:state`. A `clipboard` or `clipboard_subscribe` message on a viewer's DataChannel is honoured only when that viewer is the active controller; otherwise it is dropped. (Pointer and keyboard on this channel are unchanged.) Losing the lease unsubscribes that connection.
+- **Ordering:** clipboard messages of one transfer travel on one ordered channel; the receiver tolerates out-of-order `index` values within a transfer. Mixed paths are fine because a transfer is never split across channels.
+
+### 26.6 Browser capability rules (viewer)
+
+- Automatic local clipboard reads run only where the browser grants silent reads after one permission: Chromium (`navigator.permissions.query({ name: 'clipboard-read' })` resolves to `granted` or `prompt`). Firefox and Safari show a paste prompt on every programmatic read, and touch-primary devices (phones, tablets) do the same, so there the viewer only receives host content (best-effort write) and never polls its own clipboard.
+- **Paste-time sync:** pressing a paste shortcut (Ctrl/Cmd+V, Shift+Insert) while control is active first syncs the local clipboard: the viewer holds that key and every later event in order, reads the local clipboard, sends it if changed, waits until the transfer is on the wire (or 4 s), then releases the queued events, so the host never pastes stale content.
+- On `http://<LAN IP>` (not a secure context) `navigator.clipboard` is missing: receiving falls back to a hidden-textarea copy that needs a user gesture, and the viewer cannot read its own clipboard. The guide recommends `https://` or `http://localhost` for full sync.

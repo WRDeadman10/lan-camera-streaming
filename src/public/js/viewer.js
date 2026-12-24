@@ -4,7 +4,7 @@
  * WebRTC answer creation, remote track rendering, and connection statistics.
  */
 
-import { showError, clearError, showInfo, clearInfo, updateStatus, logDiagnostic, parseCandidateSummary, setupDiagnosticsControls, setPathIndicator, describePath, isLocalHostname, fetchLocalServerOrigin, updateVitals, captureFrameSnapshot, copyTextToClipboard, setupCollapsibleDrawer, setupPasswordToggle, StreamRecorder, StreamTransformController, parseUrlStreamParams, buildShareUrl } from './ui-utils.js';
+import { showError, clearError, showInfo, clearInfo, updateStatus, logDiagnostic, parseCandidateSummary, setupDiagnosticsControls, setPathIndicator, describePath, isLocalHostname, fetchLocalServerOrigin, updateVitals, captureFrameSnapshot, copyTextToClipboard, setupCollapsibleDrawer, setupPasswordToggle, StreamRecorder, StreamTransformController, parseUrlStreamParams, buildShareUrl, closeSocketOnPageLeave } from './ui-utils.js';
 import { WebRtcPeer } from './webrtc-peer.js';
 import { isLoopbackHostname } from './helper-transport.js';
 import { calculateVideoRenderBox, translateScreenCoordinates } from './control-coords.js';
@@ -13,6 +13,7 @@ import { MobileRemoteController } from './mobile-control.js';
 import { getChatManager } from './chat.js';
 import { renderRoster } from './participants-roster.js';
 import { KeyboardCaptureController, KeyboardCaptureState, describeKeyboardCapture } from './keyboard-capture.js';
+import { ClipboardCopyTimeoutMs, ClipboardMessageType, ClipboardPasteTimeoutMs, ClipboardShortcut, ClipboardSyncSession, PasteGate, createClipboardEnvironment, createClipboardTransport, createSubscribeMessage } from './clipboard-sync.js';
 
 let webrtcPeer = null;
 let socket = null;
@@ -92,8 +93,14 @@ const btnToggleAutoControlPin = document.getElementById('btnToggleAutoControlPin
 const btnToggleControlCred = document.getElementById('btnToggleControlCred');
 
 let isControlActive = false;
-let controlSessionToken = null;
+let controllerToken = null; // proves to the server that this page held the control lease (reconnect grace period)
+let resumableControllerToken = null; // kept while the connection is down, used once after rejoining
+let connectedSenderId = null; // sender whose offer the current media connection belongs to
+const JoinTimeoutMs = 10000;
+let viewerRejoinTimer = null;
 let isHostControlEnabled = false;
+// Clipboard sync lives exactly as long as the control lease (ADR-054, architecture section 26).
+let clipboardSession = null;
 
 let rememberedRoomId = '';
 let rememberedPin = '';
@@ -348,6 +355,7 @@ const VcamRemoteMinFrameIntervalMs = 66; // ~15 fps: JPEG frames go up to a remo
 const VcamUploadTimeoutMs = 2500;
 let lastVcamUploadAt = 0;
 let vcamRejectedCount = 0;
+let vcamPausedUntil = 0;
 
 /**
  * POST one frame with a deadline, so one hung request cannot freeze the pump, and look at the answer: a rejected PIN
@@ -360,6 +368,13 @@ function postVcamFrame(url, contentType, body) {
     .then((res) => {
       if (res.ok) {
         vcamRejectedCount = 0;
+        return;
+      }
+      if (res.status === 429) {
+        // Somebody at this address guessed PINs: the lockout ends by itself, so the camera must come back by itself too.
+        const waitSeconds = parseInt(res.headers.get('Retry-After'), 10) || 30;
+        vcamPausedUntil = performance.now() + waitSeconds * 1000;
+        logDiagnostic(`[VCAM] Too many wrong PINs from this network. The virtual camera continues in ${waitSeconds} s.`, 'WARN');
         return;
       }
       vcamRejectedCount += 1;
@@ -376,7 +391,7 @@ function postVcamFrame(url, contentType, body) {
 }
 
 function pumpVcamFrame() {
-  if (isVcamPumping) return;
+  if (isVcamPumping || performance.now() < vcamPausedUntil) return;
   if (!remoteVideo || remoteVideo.readyState < 2 || remoteVideo.paused || remoteVideo.ended) return;
   if (!resolvedLocalVcamOrigin) {
     const nowMs = performance.now();
@@ -396,7 +411,8 @@ function pumpVcamFrame() {
   vcamCtx.drawImage(remoteVideo, 0, 0, w, h);
 
   const roomId = currentRoomId || (roomIdInput && roomIdInput.value.trim());
-  const pin = (accessPinInput && accessPinInput.value.trim()) || rememberedPin || '123456';
+  // The PIN this page joined with: every key typed into the field meanwhile would be sent as another wrong PIN.
+  const pin = rememberedPin || (accessPinInput && accessPinInput.value.trim()) || '123456';
 
   if (resolvedLocalVcamOrigin) {
     try {
@@ -603,12 +619,17 @@ async function joinRoom() {
   if (!socket) {
     socket = io();
     setupSocketListeners();
+  } else if (!socket.connected) {
+    socket.connect(); // closed by pagehide when the page went into the back/forward cache
   }
   getChatManager().setSocket(socket);
+  cancelViewerRejoin();
+  resumableControllerToken = null;
 
-  socket.emit('room:join', { roomId, role: 'viewer', pin, mediaMode: currentMediaMode, displayName: getChatManager().username }, async (response) => {
-    if (!response || !response.success) {
-      const errMsg = response ? response.error : 'Failed to join room';
+  // Without a deadline a connection that dropped at this moment left the button on "Connecting..." for good.
+  socket.timeout(JoinTimeoutMs).emit('room:join', { roomId, role: 'viewer', pin, mediaMode: currentMediaMode, displayName: getChatManager().username }, async (timeoutError, response) => {
+    if (timeoutError || !response || !response.success) {
+      const errMsg = !timeoutError && response ? response.error : 'The server did not answer. Check the connection and try again.';
       showViewerError(errMsg);
       logDiagnostic(`Join failed: ${errMsg}`);
       btnJoin.disabled = false;
@@ -704,6 +725,52 @@ async function joinRoom() {
   });
 }
 
+function cancelViewerRejoin() {
+  if (viewerRejoinTimer) {
+    clearTimeout(viewerRejoinTimer);
+    viewerRejoinTimer = null;
+  }
+}
+
+/**
+ * Take the seat in the room back after the signaling connection returned. Retries until it works or the user leaves;
+ * a single failed attempt used to leave the page on "Rejoining room..." for good.
+ */
+function rejoinRoomAsViewer() {
+  cancelViewerRejoin();
+  if (!isViewerSessionActive || !currentRoomId || !activeViewerPin || !socket || !socket.connected) {
+    return;
+  }
+  const roomId = currentRoomId;
+  logDiagnostic(`[AutoReconnect] Viewer socket reconnected. Rejoining room "${roomId}"...`, 'INFO');
+  updateStatus('connecting', 'Rejoining room...');
+  socket.timeout(JoinTimeoutMs).emit('room:join', { roomId, role: 'viewer', pin: activeViewerPin, mediaMode: currentMediaMode, displayName: getChatManager().username }, (timeoutError, response) => {
+    if (!isViewerSessionActive || currentRoomId !== roomId) {
+      return;
+    }
+    if (timeoutError || !response || !response.success) {
+      const errMsg = !timeoutError && response ? response.error : 'no answer from the server';
+      logDiagnostic(`[AutoReconnect] Rejoin failed: ${errMsg}. Retrying in 3 seconds...`, 'WARN');
+      updateStatus('connecting', `Reconnecting (${errMsg})...`);
+      cancelViewerRejoin();
+      viewerRejoinTimer = setTimeout(rejoinRoomAsViewer, 3000);
+      return;
+    }
+    logDiagnostic(`[AutoReconnect] Viewer rejoined room "${roomId}" successfully.`, 'INFO');
+    getChatManager().setSocket(socket);
+    getChatManager().setRoom(roomId, 'viewer');
+    sendQualityPriority();
+    isHostControlEnabled = Boolean(response.controlState && response.controlState.enabled);
+    updateControlUIState();
+    resumeControlLease();
+    if (response.hasPeer) {
+      updateStatus('connecting', 'Sender present. Awaiting offer...');
+    } else {
+      updateStatus('waiting', 'Waiting for Sender...');
+    }
+  });
+}
+
 function setupSocketListeners() {
   socket.on('room:participants', (payload) => {
     const rosterCard = document.getElementById('rosterCard');
@@ -793,6 +860,11 @@ function setupSocketListeners() {
     }
   });
 
+  // Host clipboard through the server (fallback when the DataChannel is not open); the server only relays it from the room's sender.
+  socket.on('clipboard:sync', (data) => {
+    handleHostControlMessage(data ? data.msg : null);
+  });
+
   // Experimental zrok-tunneled binary video frame reception
   socket.on('tunnel:frame', (buffer) => {
     if (currentMediaMode !== 'tunnel-relay') {
@@ -818,7 +890,7 @@ function setupSocketListeners() {
     renderBinaryFrame(buffer);
   });
 
-function createViewerPeer(iceServers) {
+function createViewerPeer(iceServers, senderId) {
   if (webrtcPeer) {
     webrtcPeer.close();
     webrtcPeer = null;
@@ -834,7 +906,8 @@ function createViewerPeer(iceServers) {
         socket.emit('webrtc:ice-candidate', {
           candidate: candidate.candidate,
           sdpMid: candidate.sdpMid,
-          sdpMLineIndex: candidate.sdpMLineIndex
+          sdpMLineIndex: candidate.sdpMLineIndex,
+          targetId: senderId
         });
       } else {
         logDiagnostic('[ICE] Local candidate gathering finished (null end-of-candidates).', 'INFO');
@@ -922,8 +995,13 @@ function createViewerPeer(iceServers) {
         logDiagnostic('LAST RESORT: switch Media Transport Mode to "Fallback - Video through zrok" (Mode B) on both sender and viewer. It works anywhere but consumes zrok quota.', 'INFO');
       }
     },
+    onControlInput: handleHostControlMessage,
     onControlChannelStateChange: (state) => {
       logDiagnostic(`[CONTROL] DataChannel state: ${state}`, 'INFO');
+      if (state === 'open' && clipboardSession) {
+        // The helper (path B) only streams its clipboard to connections that subscribed, so subscribe again on every (re)open.
+        sendClipboardSubscription(true);
+      }
     }
   });
 
@@ -949,17 +1027,28 @@ function createViewerPeer(iceServers) {
     updateStatus('connecting', 'Negotiating connection...');
 
     const iceServers = await fetchIceServers();
-    createViewerPeer(iceServers);
+    if (!isViewerSessionActive) {
+      return; // left while the configuration was loading
+    }
+    connectedSenderId = data.senderId || null;
+    const peer = createViewerPeer(iceServers, connectedSenderId);
 
     try {
-      const answer = await webrtcPeer.handleOffer(data);
+      const answer = await peer.handleOffer(data);
+      if (webrtcPeer !== peer) {
+        return; // a newer offer replaced this connection; answering the old one would break the new one
+      }
       logDiagnostic('[SDP] Created local WebRTC answer.', 'INFO');
       socket.emit('webrtc:answer', {
         sdp: answer.sdp,
-        type: answer.type
+        type: answer.type,
+        targetId: connectedSenderId
       });
       logDiagnostic('[SDP] Sent WebRTC answer to sender.', 'INFO');
     } catch (err) {
+      if (webrtcPeer !== peer) {
+        return;
+      }
       logDiagnostic(`[SDP] Error answering offer: ${err.message}`, 'ERROR');
       showViewerError(`Signaling error: ${err.message}`);
     }
@@ -1033,7 +1122,12 @@ function createViewerPeer(iceServers) {
     }
   });
 
-  socket.on('peer:left', () => {
+  socket.on('peer:left', (data) => {
+    if (connectedSenderId && data && data.peerId && data.peerId !== connectedSenderId) {
+      logDiagnostic('[ROOM] Another studio camera left the room; the current picture is not affected.', 'INFO');
+      return;
+    }
+    connectedSenderId = null;
     logDiagnostic('[ROOM] Sender left the room.', 'INFO');
     updateStatus('waiting', 'Sender Left. Waiting...');
     setPathIndicator(null);
@@ -1076,32 +1170,16 @@ function createViewerPeer(iceServers) {
 
   socket.on('connect', () => {
     logDiagnostic(`[SOCKET] Connected to signaling server (ID: ${socket.id})`, 'INFO');
-    if (isViewerSessionActive && currentRoomId && activeViewerPin) {
-      logDiagnostic(`[AutoReconnect] Viewer socket reconnected. Rejoining room "${currentRoomId}"...`, 'INFO');
-      updateStatus('connecting', 'Rejoining room...');
-      socket.emit('room:join', { roomId: currentRoomId, role: 'viewer', pin: activeViewerPin, mediaMode: currentMediaMode, displayName: getChatManager().username }, (response) => {
-        if (response && response.success) {
-          logDiagnostic(`[AutoReconnect] Viewer rejoined room "${currentRoomId}" successfully.`, 'INFO');
-          getChatManager().setSocket(socket);
-          getChatManager().setRoom(currentRoomId, 'viewer');
-          sendQualityPriority();
-          isHostControlEnabled = Boolean(response.controlState && response.controlState.enabled);
-          updateControlUIState();
-          if (response.hasPeer) {
-            updateStatus('connecting', 'Sender present. Awaiting offer...');
-          } else {
-            updateStatus('waiting', 'Waiting for Sender...');
-          }
-        }
-      });
-    }
+    rejoinRoomAsViewer();
   });
 
   socket.on('disconnect', (reason) => {
     logDiagnostic(`[SOCKET] Disconnected from signaling server (${reason})`, 'WARN');
     stopStatsPolling();
     if (isControlActive) {
+      const heldToken = controllerToken;
       releaseControlLocally();
+      resumableControllerToken = heldToken;
     }
     if (isViewerSessionActive) {
       updateStatus('connecting', 'Connection Lost - Reconnecting...');
@@ -1223,6 +1301,9 @@ function leaveRoom() {
   }
   isViewerSessionActive = false;
   activeViewerPin = null;
+  connectedSenderId = null;
+  resumableControllerToken = null;
+  cancelViewerRejoin();
   getChatManager().setRoom(null);
   stopStatsPolling();
 
@@ -1580,10 +1661,19 @@ if (btnOverlayReconnect) {
 
 // Window unload cleanup
 window.addEventListener('beforeunload', () => {
+  // Only the recording is saved here: this event also fires for downloads and when the user answers "Stay" to the
+  // keyboard capture prompt, and neither may end the session.
   if (streamRecorder && streamRecorder.isRecording) {
     streamRecorder.stop();
   }
+});
+
+// The page is really going away, possibly into the back/forward cache: leave the room and close the connection, so the
+// control lease is free at once and neither the seat in the room nor the clipboard session outlives the page.
+window.addEventListener('pagehide', () => {
   leaveRoom();
+  stopClipboardSync();
+  closeSocketOnPageLeave(socket);
 });
 
 function updateControlUIState() {
@@ -1714,19 +1804,15 @@ function submitControlRequest(credentialOverride = null) {
     credential
   }, (response) => {
     if (response && response.success) {
-      isControlActive = true;
       if (controlCredentialInput) {
         controlCredentialInput.blur();
       }
       // Reserved shortcuts (Ctrl+W, Ctrl+T) are only delivered while fullscreen with Keyboard Lock; the lease
       // answer arrives within the click's activation window, so fullscreen can still be requested here.
+      activateControlLease(response);
       enterFullscreenForKeyboardCapture();
       syncKeyboardLock();
-      controlSessionToken = response.sessionToken;
-      updateControlUIState();
       closeControlModal();
-      logDiagnostic('[CONTROL] Remote desktop control lease granted.', 'INFO');
-      showInfo('Remote desktop control active. Press Release button to exit.');
     } else {
       const errMsg = response && response.error ? response.error : 'Failed to acquire control lease';
       if (controlModal && controlModal.style.display !== 'flex') {
@@ -1741,6 +1827,35 @@ function submitControlRequest(credentialOverride = null) {
   });
 }
 
+function activateControlLease(response) {
+  isControlActive = true;
+  controllerToken = response.controllerToken || null;
+  startClipboardSync();
+  updateControlUIState();
+  logDiagnostic('[CONTROL] Remote desktop control lease granted.', 'INFO');
+  showInfo('Remote desktop control active. Press Release button to exit.');
+}
+
+/**
+ * Continue controlling after a short connection loss. The server keeps the lease for the holder of the token during the
+ * grace period; before the token was sent back, the controller itself was refused for a minute, even with the right PIN.
+ */
+function resumeControlLease() {
+  const token = resumableControllerToken;
+  resumableControllerToken = null;
+  if (!token || !isHostControlEnabled || !socket || !currentRoomId) {
+    return;
+  }
+  socket.emit('control:request-lease', { roomId: currentRoomId, credential: '', controllerToken: token }, (response) => {
+    if (response && response.success) {
+      activateControlLease(response);
+      syncKeyboardLock();
+    } else {
+      logDiagnostic('[CONTROL] The control lease could not be resumed; request control again.', 'WARN');
+    }
+  });
+}
+
 function releaseControl() {
   if (isControlActive && socket && socket.connected && currentRoomId) {
     socket.emit('control:release', { roomId: currentRoomId });
@@ -1751,8 +1866,11 @@ function releaseControl() {
 function releaseControlLocally() {
   if (isControlActive) {
     isControlActive = false;
+    // Every path that ends control (release, revoke, host disabled, sender left, disconnect, leave, unload) ends up here.
+    stopClipboardSync();
     syncKeyboardLock();
-    controlSessionToken = null;
+    controllerToken = null;
+    // Flushes any key still held back for a clipboard sync, in order, and then releases everything on the host.
     sendControlInput({ type: 'release_all' });
     updateControlUIState();
     logDiagnostic('[CONTROL] Remote desktop control released.', 'INFO');
@@ -1760,13 +1878,92 @@ function releaseControlLocally() {
   }
 }
 
+// Clipboard sync (ADR-054, architecture section 26). Chunks of one transfer always travel on one channel: the control
+// DataChannel when it is open, else the signaling socket.
+const clipboardTransport = createClipboardTransport({
+  routes: [
+    {
+      name: 'datachannel',
+      isAvailable: () => Boolean(webrtcPeer && webrtcPeer.isControlDataChannelOpen()),
+      send: (message) => webrtcPeer.sendControlInput(message),
+      getBufferedAmount: () => webrtcPeer.getControlBufferedAmount()
+    },
+    {
+      name: 'socket',
+      isAvailable: () => Boolean(socket && socket.connected && currentRoomId),
+      send: (message) => {
+        socket.emit('clipboard:sync', { roomId: currentRoomId, msg: message });
+        return true;
+      }
+    }
+  ]
+});
+
+/**
+ * Tell a native helper sender (path B, no sender page in between) to stream or stop streaming its clipboard to this
+ * viewer. The sender page ignores the message and sends its own subscription from the lease events.
+ * @param {boolean} enabled
+ * @returns {boolean} true when the message was handed to the DataChannel.
+ */
+function sendClipboardSubscription(enabled) {
+  if (webrtcPeer && webrtcPeer.isControlDataChannelOpen()) {
+    return webrtcPeer.sendControlInput(createSubscribeMessage(enabled));
+  }
+  return false;
+}
+
+function startClipboardSync() {
+  stopClipboardSync();
+  clipboardTransport.reset();
+  clipboardSession = new ClipboardSyncSession({
+    environment: createClipboardEnvironment(window),
+    sendMessage: (message) => clipboardTransport.send(message),
+    log: (message, level) => logDiagnostic(message, level)
+  });
+  clipboardSession.start().catch((err) => {
+    logDiagnostic(`[CLIPBOARD] Clipboard sync could not start: ${err && err.message ? err.message : 'unknown error'}`, 'WARN');
+  });
+  sendClipboardSubscription(true);
+}
+
+function stopClipboardSync() {
+  if (!clipboardSession) {
+    return;
+  }
+  const session = clipboardSession;
+  clipboardSession = null;
+  sendClipboardSubscription(false);
+  session.stop();
+}
+
+function handleHostControlMessage(message) {
+  if (clipboardSession && message && message.type === ClipboardMessageType) {
+    clipboardSession.onRemoteMessage(message).catch(() => {});
+  }
+}
+
+// A paste shortcut (and Ctrl/Cmd+C/X) first syncs the local clipboard to the host: the key and every later event wait, in
+// order, until the transfer is on the wire (4 s at most), so the host never pastes stale content.
+const pasteGate = new PasteGate({
+  dispatch: dispatchControlInput,
+  prepare: (shortcut) => {
+    if (!clipboardSession) {
+      return Promise.resolve();
+    }
+    return clipboardSession.prepareForPaste({ timeoutMs: shortcut === ClipboardShortcut.Paste ? ClipboardPasteTimeoutMs : ClipboardCopyTimeoutMs });
+  },
+  isEnabled: () => Boolean(clipboardSession && clipboardSession.canAutoRead()),
+  log: (message, level) => logDiagnostic(message, level)
+});
+
 function sendControlInput(event) {
   if (!isControlActive && event.type !== 'release_all') {
     return;
   }
-  if (controlSessionToken) {
-    event.sessionToken = controlSessionToken;
-  }
+  pasteGate.submit(event);
+}
+
+function dispatchControlInput(event) {
   // Try WebRTC DataChannel first
   if (webrtcPeer && webrtcPeer.isControlDataChannelOpen()) {
     if (webrtcPeer.sendControlInput(event)) {

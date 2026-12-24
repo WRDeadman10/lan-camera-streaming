@@ -6,6 +6,7 @@
  */
 
 import net from 'node:net';
+import { AccessPinGuard } from './access-pin-guard.js';
 
 export function parseJpegDimensions(buffer) {
   if (!buffer || buffer.length < 4 || buffer[0] !== 0xFF || buffer[1] !== 0xD8) {
@@ -35,8 +36,9 @@ export function parseJpegDimensions(buffer) {
 }
 
 export class RtspServer {
-  constructor(port = 8554, host = '0.0.0.0', logger = console, accessPin = '', roomManager = null) {
+  constructor(port = 8554, host = '0.0.0.0', logger = console, accessPin = '', roomManager = null, accessPinGuard = null) {
     this.accessPin = accessPin || '';
+    this.accessPinGuard = accessPinGuard || new AccessPinGuard(logger);
     this.roomManager = roomManager || null;
     this.port = port;
     this.host = host;
@@ -80,6 +82,7 @@ export class RtspServer {
     const session = {
       id: sessionId,
       socket,
+      clientAddress: socket.remoteAddress,
       roomId: null,
       playing: false,
       seq: 1,
@@ -155,7 +158,13 @@ export class RtspServer {
     }
 
     if (this.accessPin && method !== 'OPTIONS') {
-      if (!candidatePin || candidatePin !== this.accessPin) {
+      const { ok, retryAfterSeconds } = this.accessPinGuard.verify(session.clientAddress, candidatePin, this.accessPin);
+      if (retryAfterSeconds > 0) {
+        // RTSP 1.0 has no 429; 503 is its status for "come back later" (RFC 2326, 12.31).
+        socket.write(`RTSP/1.0 503 Service Unavailable\r\nCSeq: ${cseq}\r\nRetry-After: ${retryAfterSeconds}\r\n\r\n`);
+        return;
+      }
+      if (!ok) {
         const res = `RTSP/1.0 401 Unauthorized\r\nCSeq: ${cseq}\r\nWWW-Authenticate: Basic realm="LAN Camera RTSP"\r\n\r\n`;
         socket.write(res);
         return;

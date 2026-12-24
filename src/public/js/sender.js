@@ -4,7 +4,7 @@
  * and WebRTC peer connection to viewer.
  */
 
-import { showError, clearError, showInfo, clearInfo, showToast, updateStatus, logDiagnostic, parseCandidateSummary, setupDiagnosticsControls, setPathIndicator, describePath, isLocalHostname, fetchLocalServerOrigin, updateVitals, captureFrameSnapshot, copyTextToClipboard, setupCollapsibleDrawer, setupPasswordToggle, StreamRecorder, WakeLockController, StreamTransformController, parseUrlStreamParams, buildShareUrl } from './ui-utils.js';
+import { showError, clearError, showInfo, clearInfo, showToast, updateStatus, logDiagnostic, parseCandidateSummary, setupDiagnosticsControls, setPathIndicator, describePath, isLocalHostname, fetchLocalServerOrigin, updateVitals, captureFrameSnapshot, copyTextToClipboard, setupCollapsibleDrawer, setupPasswordToggle, StreamRecorder, WakeLockController, StreamTransformController, parseUrlStreamParams, buildShareUrl, closeSocketOnPageLeave } from './ui-utils.js';
 import { CameraManager } from './camera-manager.js';
 import { WebRtcPeer } from './webrtc-peer.js';
 import { BatteryMonitor } from './battery-monitor.js';
@@ -16,6 +16,7 @@ import { getChatManager } from './chat.js';
 import { renderRoster } from './participants-roster.js';
 import { setupMdnsWarningAndGuidance } from './mdns-detector.js';
 import { HelperTransport } from './helper-transport.js';
+import { ClipboardMessageType, ClipboardRelay, ClipboardSubscribeType, createClipboardTransport, createSubscribeMessage, sanitizeClipboardMessage } from './clipboard-sync.js';
 
 let mdnsController = null;
 
@@ -40,6 +41,10 @@ let torchActive = false;
 let isStreamingRequested = false;
 let hasJoinedRoom = false;
 let isRejoining = false;
+// Number of the current start/stop cycle. Opening a camera, the screen picker and joining a room all take time; every such
+// step remembers the number and gives up when the user has stopped, left the page or started again meanwhile. Without it a
+// start that was cancelled half-way still joined the room: the page said "stopped" while viewers saw a sender.
+let sessionGeneration = 0;
 // Viewers in the room according to the last roster; null until the first roster arrives (treated as "someone may watch").
 let roomViewerCount = null;
 let autoRejoinTimer = null;
@@ -350,6 +355,74 @@ const permPasswordConfirm = document.getElementById('permPasswordConfirm');
 const passwordModalStatus = document.getElementById('passwordModalStatus');
 
 // Show/hide appropriate input based on selected source and apply dynamic switch
+function isCurrentSession(generation) {
+  return isStreamingRequested && generation === sessionGeneration;
+}
+
+/**
+ * Release a capture that was opened for a session that no longer exists.
+ * @param {MediaStream|null} stream
+ */
+function discardStaleStream(stream) {
+  if (stream) {
+    stream.getTracks().forEach((track) => track.stop());
+    if (cameraManager.currentStream === stream) {
+      cameraManager.stopCapture();
+    }
+  }
+  if (!isStreamingRequested) {
+    cleanupSourceVideoElement();
+  }
+  logDiagnostic('[Lifecycle] Start cancelled before it finished; the capture was released.', 'INFO');
+}
+
+// The server hands each sender a private token that lets it take its room back after a lost connection. Kept per tab and
+// room so a reloaded page can still replace its own former connection instead of being told the room is busy.
+const SenderTokenKeyPrefix = 'lancam_sender_token:';
+
+function loadSenderToken(roomId) {
+  try {
+    return sessionStorage.getItem(SenderTokenKeyPrefix + roomId);
+  } catch {
+    return null; // storage can be blocked (private mode)
+  }
+}
+
+function rememberSenderToken(roomId, token) {
+  if (!token) {
+    return;
+  }
+  activeSenderToken = token;
+  try {
+    sessionStorage.setItem(SenderTokenKeyPrefix + roomId, token);
+  } catch {
+    // Reclaiming the room after a reload is then not possible; everything else still works.
+  }
+}
+
+// Join refusals that a retry can never fix. Retrying a wrong PIN every 3 s also locked out everyone behind the same address.
+const PermanentJoinErrors = new Map([
+  ['SENDER_BUSY', 'Room already has an active sender. Change the Room ID or stop the other sender.'],
+  ['INVALID_PIN', 'Wrong access PIN. Correct it and press Start again.'],
+  ['INVALID_ROOM_ID', 'Invalid Room ID. Use 3-32 letters, digits, "-" or "_".'],
+  ['MODE_MISMATCH', 'Viewers are waiting in this room with another Media Transport Mode. Select the same mode, or use a different Room ID.']
+]);
+
+/**
+ * @param {Object|null} response room:join acknowledgement
+ * @returns {boolean} true when the refusal is final and the session was stopped
+ */
+function stopOnPermanentJoinError(response) {
+  const message = response ? PermanentJoinErrors.get(response.code) : undefined;
+  if (!message) {
+    return false;
+  }
+  logDiagnostic(`Join refused: ${response.error} Stopping local capture.`, 'WARN');
+  stopSession();
+  showError(message);
+  return true;
+}
+
 function updateSourceInputsVisibility() {
   const value = sourceSelect ? sourceSelect.value : 'webcam';
   if (value === 'file') {
@@ -638,15 +711,25 @@ function connectHelperWebSocket() {
     return;
   }
   try {
-    helperWs = new WebSocket(getHelperWsUrl());
-    helperWs.onopen = () => {
+    const helperSocket = new WebSocket(getHelperWsUrl());
+    helperWs = helperSocket;
+    helperSocket.onopen = () => {
       logDiagnostic('[CONTROL-HELPER] Connected to local helper via WebSocket.', 'INFO');
       updateHelperUIState(true);
+      // (Re)connected while a controller is active: the helper only streams its clipboard to connections that subscribed.
+      reconcileClipboardSubscription();
     };
-    helperWs.onclose = () => {
-      helperWs = null;
+    helperSocket.onmessage = (event) => {
+      handleHelperClipboardFrame(event.data);
     };
-    helperWs.onerror = () => {
+    helperSocket.onclose = () => {
+      // A socket that was already replaced must not clear the reference to its successor.
+      if (helperWs === helperSocket) {
+        helperWs = null;
+      }
+      reconcileClipboardSubscription();
+    };
+    helperSocket.onerror = () => {
       // Will fallback to HTTP POST if WebSocket connection drops
     };
   } catch (err) {
@@ -771,6 +854,164 @@ function forwardInputToLocalHelper(inputEvent) {
   helperHttpQueue = helperHttpQueue.then(() => flushHttpInput(inputEvent));
 }
 
+// Clipboard sync (ADR-054, architecture section 26.5). This page only relays opaque chunks between the controlling viewer
+// and the helper on this PC (the helper and the viewer reassemble) and tells the helper when to stream its clipboard. It
+// relays nothing unless remote control is on, a controller holds the lease and the chunk comes from that controller. The
+// helper WebSocket is the only way in or out: the HTTP/proxy helper route has no clipboard. Contents are never logged.
+let clipboardControllerOnline = false;
+let clipboardSubscribedController = null;
+const clipboardDropLogTimes = new Map();
+const ClipboardDropLogIntervalMs = 30000;
+
+function getActiveControllerPeer() {
+  return activeControllerId ? viewerPeers.get(activeControllerId) || null : null;
+}
+
+// Helper -> controller: over the controller's DataChannel when open, else through the server (clipboard:sync).
+const clipboardRelay = new ClipboardRelay({
+  transport: createClipboardTransport({
+    routes: [
+      {
+        name: 'datachannel',
+        isAvailable: () => {
+          const peer = getActiveControllerPeer();
+          return Boolean(peer && peer.isControlDataChannelOpen());
+        },
+        send: (message) => {
+          const peer = getActiveControllerPeer();
+          return Boolean(peer && peer.sendControlInput(message));
+        },
+        getBufferedAmount: () => {
+          const peer = getActiveControllerPeer();
+          return peer ? peer.getControlBufferedAmount() : 0;
+        }
+      },
+      {
+        name: 'socket',
+        isAvailable: () => Boolean(socket && socket.connected && (activeRoomId || currentRoomId)),
+        send: (message) => {
+          socket.emit('clipboard:sync', { roomId: activeRoomId || currentRoomId, msg: message });
+          return true;
+        }
+      }
+    ]
+  }),
+  log: (message, level) => logDiagnostic(message, level)
+});
+
+function logClipboardDrop(reason, message) {
+  const now = Date.now();
+  if (now - (clipboardDropLogTimes.get(reason) || 0) < ClipboardDropLogIntervalMs) {
+    return;
+  }
+  clipboardDropLogTimes.set(reason, now);
+  logDiagnostic(message, 'WARN');
+}
+
+function sendToHelperSocket(payload) {
+  if (!helperWs || helperWs.readyState !== WebSocket.OPEN) {
+    return false;
+  }
+  try {
+    helperWs.send(JSON.stringify(payload));
+    return true;
+  } catch (err) {
+    logClipboardDrop('helper-send', `[CLIPBOARD] Sending to the helper failed: ${err.message}`);
+    return false;
+  }
+}
+
+function isActiveClipboardController(controllerId) {
+  return Boolean(controlToggle && controlToggle.checked && activeControllerId && controllerId === activeControllerId);
+}
+
+/**
+ * Viewer -> helper. Reached from the controller's DataChannel and from the server's clipboard:sync event. A
+ * clipboard_subscribe from a viewer is never forwarded: this page decides when the helper streams.
+ * @param {*} rawMessage
+ * @param {string} controllerId Who sent it (the DataChannel's viewer id, or the id the server attached).
+ */
+function handleViewerClipboardMessage(rawMessage, controllerId) {
+  if (!rawMessage || typeof rawMessage !== 'object' || rawMessage.type !== ClipboardMessageType) {
+    return;
+  }
+  if (!isActiveClipboardController(controllerId)) {
+    logClipboardDrop('no-lease', '[CLIPBOARD] Dropped clipboard data: its sender does not hold the control lease or remote control is off.');
+    return;
+  }
+  const message = sanitizeClipboardMessage(rawMessage);
+  if (!message) {
+    logClipboardDrop('invalid', '[CLIPBOARD] Dropped a malformed clipboard chunk from the controller.');
+    return;
+  }
+  if (!sendToHelperSocket(message)) {
+    logClipboardDrop('helper-offline', '[CLIPBOARD] Dropped clipboard data from the controller: the helper WebSocket is not open.');
+  }
+}
+
+/**
+ * Helper -> controller. Everything the helper says that is not a valid clipboard chunk is ignored here.
+ * @param {*} data WebSocket frame payload.
+ */
+function handleHelperClipboardFrame(data) {
+  if (typeof data !== 'string') {
+    return;
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    return;
+  }
+  if (!parsed || parsed.type !== ClipboardMessageType) {
+    return;
+  }
+  const message = sanitizeClipboardMessage(parsed);
+  if (!message) {
+    logClipboardDrop('helper-invalid', '[CLIPBOARD] Dropped a malformed clipboard chunk from the helper.');
+    return;
+  }
+  if (!isActiveClipboardController(activeControllerId) || clipboardSubscribedController !== activeControllerId) {
+    return;
+  }
+  clipboardRelay.forward(message);
+}
+
+/**
+ * The controller the helper should stream its clipboard to: only while remote control is on, that controller is
+ * connected (not in its reconnect grace period) and the helper WebSocket is open.
+ * @returns {string|null}
+ */
+function getWantedClipboardController() {
+  const helperOpen = Boolean(helperWs && helperWs.readyState === WebSocket.OPEN);
+  if (controlToggle && controlToggle.checked && clipboardControllerOnline && activeControllerId && helperOpen) {
+    return activeControllerId;
+  }
+  return null;
+}
+
+/**
+ * Brings the helper's clipboard subscription in line with the lease: subscribe when a controller becomes active (and whenever
+ * the WebSocket reopens while one is), unsubscribe when it leaves or disconnects, remote control is switched off, the lease
+ * changes owner, the WebSocket closes or the page unloads. A new subscription also starts the helper's "only changes made
+ * after subscribing" baseline, so the host's existing clipboard is never pushed to a controller that just arrived.
+ */
+function reconcileClipboardSubscription() {
+  const wanted = getWantedClipboardController();
+  if (wanted === clipboardSubscribedController) {
+    return;
+  }
+  if (clipboardSubscribedController !== null) {
+    sendToHelperSocket(createSubscribeMessage(false));
+    clipboardSubscribedController = null;
+    clipboardRelay.clear();
+  }
+  if (wanted !== null && sendToHelperSocket(createSubscribeMessage(true))) {
+    clipboardSubscribedController = wanted;
+    logDiagnostic('[CLIPBOARD] Clipboard sync enabled: the helper streams host clipboard changes to the controller.', 'INFO');
+  }
+}
+
 function updateControlUIState(data = {}) {
   if (!controlToggle || !controlStatusBadge) {
     return;
@@ -825,7 +1066,12 @@ function updateControlUIState(data = {}) {
   probeControlHelper(false);
 }
 
-function requestControlEnable(enabled) {
+/**
+ * @param {boolean} enabled
+ * @param {Object} [options]
+ * @param {boolean} [options.keepSessionPin=false] ask the server to keep the PIN this page already shows
+ */
+function requestControlEnable(enabled, { keepSessionPin = false } = {}) {
   const s = ensureSocket();
   const roomId = roomIdInput ? roomIdInput.value.trim() : (activeRoomId || currentRoomId);
   const pin = accessPinInput ? accessPinInput.value.trim() : (activePin || '123456');
@@ -841,8 +1087,9 @@ function requestControlEnable(enabled) {
     return;
   }
 
+  const shownPin = keepSessionPin && controlPinDisplay && /^\d{6}$/.test(controlPinDisplay.value) ? controlPinDisplay.value : undefined;
   const doEmit = () => {
-    s.emit('control:enable', { roomId, pin, enabled }, (res) => {
+    s.emit('control:enable', { roomId, pin, enabled, sessionPin: shownPin }, (res) => {
       if (res && res.success) {
         if (res.sessionPin && controlPinDisplay) {
           controlPinDisplay.value = res.sessionPin;
@@ -854,6 +1101,7 @@ function requestControlEnable(enabled) {
         if (controlToggle) {
           controlToggle.checked = !enabled;
         }
+        reconcileClipboardSubscription();
         updateControlUIState();
       }
     });
@@ -870,6 +1118,8 @@ function setupRemoteControlHandlers() {
   if (controlToggle) {
     controlToggle.addEventListener('change', () => {
       requestControlEnable(controlToggle.checked);
+      // Switching remote control off must stop the helper's clipboard stream at once.
+      reconcileClipboardSubscription();
     });
   }
 
@@ -1913,8 +2163,13 @@ async function recoverCaptureAfterFailedSwitch() {
     return;
   }
   logDiagnostic('[RECOVERY] The requested camera could not be opened; restoring the default camera so the stream keeps running.', 'WARN');
+  const generation = sessionGeneration;
   try {
     const stream = await cameraManager.startCapture({ width: 1280, height: 720, frameRate: 30, withAudio: false });
+    if (!isCurrentSession(generation)) {
+      discardStaleStream(stream);
+      return;
+    }
     localVideo.srcObject = stream;
     await localVideo.play().catch(() => {});
     const videoTrack = stream.getVideoTracks()[0];
@@ -1952,8 +2207,13 @@ async function applyDynamicSourceChange() {
   logDiagnostic(`Applying media source change to "${sourceChoice}"...`, 'INFO');
 
   const prevStream = cameraManager.currentStream;
+  const generation = sessionGeneration;
   try {
     const newStream = await obtainStreamForCurrentSource();
+    if (!isCurrentSession(generation)) {
+      discardStaleStream(newStream);
+      return;
+    }
 
     if (sourceChoice === 'webcam') {
       cleanupSourceVideoElement();
@@ -2044,6 +2304,9 @@ async function applyDynamicSourceChange() {
 
     showInfo(`Stream source changed to ${sourceChoice}.`);
   } catch (err) {
+    if (generation !== sessionGeneration) {
+      return; // stopped while switching: stopSession() already reset the page
+    }
     if (sourceSelect) {
       sourceSelect.value = lastSuccessfulSource;
       updateSourceInputsVisibility();
@@ -2079,8 +2342,11 @@ async function startSession() {
   }
 
   isStreamingRequested = true;
+  sessionGeneration += 1;
+  const generation = sessionGeneration;
   activeRoomId = roomId;
   activePin = pin;
+  activeSenderToken = loadSenderToken(roomId);
   isStudioSender = Boolean(streamParams.role === 'studio-sender' || streamParams.studio === '1');
 
   btnStart.disabled = true;
@@ -2092,6 +2358,10 @@ async function startSession() {
   try {
     const sourceChoice = sourceSelect ? sourceSelect.value : 'webcam';
     stream = await obtainStreamForCurrentSource();
+    if (!isCurrentSession(generation)) {
+      discardStaleStream(stream);
+      return;
+    }
 
     if (sourceChoice === 'webcam') {
       cleanupSourceVideoElement();
@@ -2101,6 +2371,10 @@ async function startSession() {
     localVideo.srcObject = stream;
     videoOverlay.style.display = 'none';
     await localVideo.play().catch(() => {});
+    if (!isCurrentSession(generation)) {
+      discardStaleStream(stream);
+      return;
+    }
 
     // Store stream in cameraManager for compatibility with downstream code
     cameraManager.currentStream = stream;
@@ -2156,6 +2430,10 @@ if (viewerPeers.size > 0) {
     }
 
     await applyCurrentFocusSettings();
+    if (!isCurrentSession(generation)) {
+      discardStaleStream(stream);
+      return;
+    }
     updateHardwareCapabilitiesUI();
     wakeLockController.request().catch(() => {});
 
@@ -2190,7 +2468,14 @@ if (viewerPeers.size > 0) {
 
     // Once permission is granted, populate detailed device labels if available
     await populateCameraDevices();
+    if (!isCurrentSession(generation)) {
+      discardStaleStream(stream);
+      return;
+    }
   } catch (err) {
+    if (generation !== sessionGeneration) {
+      return; // cancelled while the camera was opening: stopSession() already reset the page
+    }
     // Capture failed: this page is not streaming. Leaving the flag set made a later tab-focus or "online" event rejoin the
     // room as a sender with no media (viewers saw a black stream).
     isStreamingRequested = false;
@@ -2223,15 +2508,15 @@ if (viewerPeers.size > 0) {
   logDiagnostic(`Joining room "${roomId}" as ${role} [mode: ${currentMediaMode}]...`);
   updateStatus('connecting', 'Joining Room...');
 
-  const isAutoRejoining = Boolean(isRejoining);
-  socket.emit('room:join', { roomId, role, pin, mediaMode: currentMediaMode, reconnect: isAutoRejoining, senderToken: activeSenderToken, displayName: getChatManager().username }, async (response) => {
+  // A stored token means this tab already owned the room: replace its former connection if the server still lists it.
+  const canReclaimRoom = Boolean(activeSenderToken);
+  socket.emit('room:join', { roomId, role, pin, mediaMode: currentMediaMode, reconnect: canReclaimRoom, senderToken: activeSenderToken, displayName: getChatManager().username }, async (response) => {
+    if (!isCurrentSession(generation)) {
+      return; // stopped before the answer arrived; stopSession() has already left the room
+    }
     if (!response || !response.success) {
       const errMsg = response ? response.error : 'Connection to room failed';
-      if (response && response.code === 'SENDER_BUSY') {
-        // Another sender owns this room. Retrying cannot succeed, so release local capture and reset controls.
-        logDiagnostic(`Join refused: ${errMsg} Stopping local capture.`, 'WARN');
-        showError(`${errMsg} Change the Room ID or stop the other sender.`);
-        stopSession();
+      if (stopOnPermanentJoinError(response)) {
         return;
       }
       showError(errMsg);
@@ -2242,9 +2527,12 @@ if (viewerPeers.size > 0) {
     }
 
     hasJoinedRoom = true;
-    if (response.senderToken) {
-      activeSenderToken = response.senderToken;
+    if (autoRejoinTimer) {
+      // Left over from a slow first connection: rejoining now would only disconnect and re-offer every viewer.
+      clearTimeout(autoRejoinTimer);
+      autoRejoinTimer = null;
     }
+    rememberSenderToken(roomId, response.senderToken);
     seedViewerQuality(response);
     logDiagnostic(`Joined room "${roomId}" as ${role} [mode: ${response.mediaMode}].`);
     getChatManager().setSocket(socket);
@@ -2309,6 +2597,7 @@ async function rejoinRoomAsSender() {
   }
 
   isRejoining = true;
+  const generation = sessionGeneration;
 
   // 1. Ensure socket exists and is connected
   if (!socket) {
@@ -2320,6 +2609,7 @@ async function rejoinRoomAsSender() {
     logDiagnostic('[AutoReconnect] Socket not connected yet. Waiting for socket connect event...', 'INFO');
     socket.connect();
     isRejoining = false;
+    scheduleAutoRejoin(3000); // the connect event only rejoins once a first join was acknowledged
     return;
   }
 
@@ -2332,6 +2622,14 @@ async function rejoinRoomAsSender() {
       await applyDynamicSourceChange();
     } catch (err) {
       logDiagnostic(`[AutoReconnect] Failed to re-acquire camera: ${err.message}`, 'WARN');
+    }
+    if (!isCurrentSession(generation)) {
+      return; // stopped while the camera was reopening: joining now would leave a sender nobody can stop
+    }
+    if (!socket || !socket.connected) {
+      isRejoining = false;
+      scheduleAutoRejoin(2000);
+      return;
     }
   }
 
@@ -2363,17 +2661,19 @@ async function rejoinRoomAsSender() {
   // Socket.IO never calls the acknowledgement of an emit that was sent just before the connection dropped, which used to
   // leave isRejoining set forever and every later rejoin silently ignored. A timeout turns that into a normal failure.
   socket.timeout(8000).emit('room:join', joinPayload, async (timeoutError, response) => {
-    isRejoining = false;
-
-    if (!isStreamingRequested) {
+    if (!isCurrentSession(generation)) {
       return;
     }
+    isRejoining = false;
     if (timeoutError) {
       response = null;
     }
 
     if (!response || !response.success) {
       const errMsg = response ? response.error : 'Connection to room failed';
+      if (stopOnPermanentJoinError(response)) {
+        return;
+      }
       logDiagnostic(`[AutoReconnect] Rejoin room failed: ${errMsg}. Retrying in 3 seconds...`, 'WARN');
       updateStatus('connecting', `Reconnecting (${errMsg})...`);
       scheduleAutoRejoin(3000);
@@ -2381,10 +2681,12 @@ async function rejoinRoomAsSender() {
     }
 
     hasJoinedRoom = true;
-    if (response.senderToken) {
-      activeSenderToken = response.senderToken;
-    }
+    rememberSenderToken(activeRoomId, response.senderToken);
     seedViewerQuality(response);
+    if (controlToggle && controlToggle.checked && !(response.controlState && response.controlState.enabled)) {
+      // The server forgets remote control when it notices the sender leaving; this page still shows it as switched on.
+      requestControlEnable(true, { keepSessionPin: true });
+    }
     logDiagnostic(`[AutoReconnect] Successfully rejoined room "${activeRoomId}" as ${role} [mode: ${response.mediaMode}].`, 'INFO');
     getChatManager().setSocket(socket);
     getChatManager().setRoom(activeRoomId, role);
@@ -2573,10 +2875,12 @@ function createSenderPeerForViewer(viewerId, iceServers) {
       updateStreamingStatus();
       if (state === 'connected') {
         applyViewerQualityPriority(viewerId, peer, { armGrace: true });
+        failedRepairAttempts.delete(viewerId);
         scheduleDiagnosticSnapshots(viewerId, peer);
         startStatsPolling();
       } else if (state === 'failed') {
         logDiagnostic(`[P2P:${viewerId}] Connection failed.`, 'ERROR');
+        scheduleFailedViewerRepair(viewerId, peer);
         if (viewerPeerHidesLanAddress.has(viewerId)) {
           const flagUrl = mdnsController ? mdnsController.browserInfo.flagUrl : 'chrome://flags/#enable-webrtc-hide-local-ips-with-mdns';
           logDiagnostic(`[DIAGNOSIS:${viewerId}] Browser conceals its LAN IP behind an mDNS name (*.local). Viewers on mobile phones cannot reach this stream. Fix: Open ${flagUrl}, set "Anonymize local IPs exposed by WebRTC" to Disabled, and relaunch your browser.`, 'WARN');
@@ -2602,6 +2906,11 @@ function createSenderPeerForViewer(viewerId, iceServers) {
       }
     },
     onControlInput: (inputEvent) => {
+      // Clipboard chunks are relayed to the helper under their own lease rules and never reach the input whitelist below.
+      if (inputEvent && (inputEvent.type === ClipboardMessageType || inputEvent.type === ClipboardSubscribeType)) {
+        handleViewerClipboardMessage(inputEvent, viewerId);
+        return;
+      }
       if (!controlToggle || !controlToggle.checked) {
         return;
       }
@@ -2655,12 +2964,19 @@ function createSenderPeerForViewer(viewerId, iceServers) {
 
 async function initiateWebRtcConnectionForViewer(viewerId) {
   logDiagnostic(`[SDP] Creating WebRTC offer for viewer ${viewerId}...`, 'INFO');
+  const generation = sessionGeneration;
   const iceServers = await fetchIceServers();
   await hardwareH264Detection;
+  if (!isCurrentSession(generation)) {
+    return;
+  }
   const peer = createSenderPeerForViewer(viewerId, iceServers);
 
   try {
     const offer = await peer.createOffer();
+    if (viewerPeers.get(viewerId) !== peer) {
+      return; // replaced or closed meanwhile; a second offer from the old connection would confuse the viewer
+    }
     logDiagnostic(`[SDP] Local SDP offer created for ${viewerId}. Emitting via Socket.IO...`, 'INFO');
     socket.emit('webrtc:offer', {
       sdp: offer.sdp,
@@ -2770,6 +3086,9 @@ function setupSocketListeners() {
   });
 
   socket.on('peer:joined', async (data) => {
+    if (!isStreamingRequested) {
+      return; // sent just before this page left the room
+    }
     const joinedId = data.peerId;
     broadcastBatteryToViewers();
     logDiagnostic(`[ROOM] Viewer joined (${joinedId}) [mode: ${data.mediaMode || currentMediaMode}].`, 'INFO');
@@ -2877,6 +3196,7 @@ function setupSocketListeners() {
       viewerQualityPriority.delete(leftId);
       viewerAbrState.delete(leftId);
       encoderEvaluatedViewers.delete(leftId);
+      failedRepairAttempts.delete(leftId);
     } else {
       // Clear all
       for (const peer of viewerPeers.values()) {
@@ -2910,6 +3230,8 @@ function setupSocketListeners() {
   socket.on('control:controller-joined', (data) => {
     logDiagnostic(`[CONTROL] Controller joined: ${data.controllerId} (reconnected: ${Boolean(data.reconnected)})`, 'INFO');
     activeControllerId = data.controllerId;
+    clipboardControllerOnline = true;
+    reconcileClipboardSubscription();
     updateControlUIState({
       hasController: true,
       controllerId: data.controllerId,
@@ -2924,6 +3246,10 @@ function setupSocketListeners() {
     if (activeControllerId === data.controllerId) {
       activeControllerId = null;
     }
+    if (activeControllerId === null) {
+      clipboardControllerOnline = false;
+    }
+    reconcileClipboardSubscription();
     updateControlUIState({
       hasController: false,
       controllerId: null,
@@ -2934,6 +3260,10 @@ function setupSocketListeners() {
   socket.on('control:controller-disconnected', (data) => {
     logDiagnostic(`[CONTROL] Controller disconnected: ${data.controllerId} (inGrace: ${Boolean(data.inGrace)})`, 'WARN');
     releaseHostInputs();
+    if (data.controllerId === activeControllerId) {
+      clipboardControllerOnline = false;
+      reconcileClipboardSubscription();
+    }
     updateControlUIState({
       hasController: true,
       controllerId: data.controllerId,
@@ -2951,10 +3281,21 @@ function setupSocketListeners() {
       activeControllerId = null;
       releaseHostInputs();
     }
+    if (data.hasController === false) {
+      clipboardControllerOnline = false;
+    } else if (data.hasController === true && data.controllerId) {
+      clipboardControllerOnline = true;
+    }
+    reconcileClipboardSubscription();
     updateControlUIState(data);
     if (data.enabled) {
       probeControlHelper(true);
     }
+  });
+
+  // Controller -> helper clipboard through the server; the server only relays it from the active controller of this room.
+  socket.on('clipboard:sync', (data) => {
+    handleViewerClipboardMessage(data ? data.msg : null, data ? data.controllerId : null);
   });
 
   socket.on('control:input', (data) => {
@@ -3226,6 +3567,9 @@ function stopTunnelFrameLoop() {
 
 function stopSession() {
   roomViewerCount = null;
+  // Leaving the room ends the lease: the helper must stop streaming its clipboard.
+  clipboardControllerOnline = false;
+  reconcileClipboardSubscription();
   logDiagnostic('Stopping stream and releasing camera...');
   stopWatchdog();
   if (autoRejoinTimer) {
@@ -3234,7 +3578,9 @@ function stopSession() {
   }
   isRejoining = false;
   isStreamingRequested = false;
+  sessionGeneration += 1;
   hasJoinedRoom = false;
+  failedRepairAttempts.clear();
   getChatManager().setRoom(null);
   stopStatsPolling();
   stopMjpegFrameLoop();
@@ -3374,6 +3720,26 @@ async function repairViewerPeer(viewerId, state) {
   }
 }
 
+// A media path that failed (Wi-Fi roaming, a new IP address, sleep) never comes back by itself, and only the sender can
+// offer a new one. The number of attempts is bounded: a viewer on an unreachable network must not be re-offered forever.
+const FailedRepairDelaysMs = [1000, 5000, 15000];
+const failedRepairAttempts = new Map(); // viewerId -> attempts since the last successful connection
+
+function scheduleFailedViewerRepair(viewerId, peer) {
+  const attempt = failedRepairAttempts.get(viewerId) || 0;
+  if (attempt >= FailedRepairDelaysMs.length) {
+    logDiagnostic(`[P2P:${viewerId}] Giving up after ${attempt} reconnection attempts; the viewer can still click Reconnect.`, 'WARN');
+    return;
+  }
+  failedRepairAttempts.set(viewerId, attempt + 1);
+  setTimeout(() => {
+    const isStillFailed = viewerPeers.get(viewerId) === peer && peer.peerConnection && peer.peerConnection.connectionState === 'failed';
+    if (isStreamingRequested && isStillFailed) {
+      repairViewerPeer(viewerId, 'failed');
+    }
+  }, FailedRepairDelaysMs[attempt]);
+}
+
 // 'disconnected' often heals by itself within seconds after a tab switch, so it is only repaired if it persists.
 async function repairUnhealthyViewerPeers() {
   for (const [viewerId, peer] of Array.from(viewerPeers.entries())) {
@@ -3440,7 +3806,27 @@ if (btnToggleFacing) {
 
 // Window unload cleanup
 window.addEventListener('beforeunload', () => {
+  // Only the recording is saved here. This event also fires for links that never leave the page (a download, or the
+  // lancam-control:// link behind "Launch Helper") and is not delivered by most mobile browsers, so it must not end the stream.
+  if (streamRecorder && streamRecorder.isRecording) {
+    streamRecorder.stop();
+  }
+});
+
+// The page is really going away (Back, link, reload, tab closed), possibly into the back/forward cache where it stays
+// alive but frozen: leave the room and close the connection now, so the room never keeps a sender that is gone.
+window.addEventListener('pagehide', () => {
+  // stopSession() first tells the helper to stop streaming its clipboard, while its WebSocket is still open.
   stopSession();
+  closeSocketOnPageLeave(socket);
+});
+
+// Back from the back/forward cache: the page is as pagehide left it (stopped), it only needs its connection again.
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) {
+    ensureSocket();
+    updateStatus('stopped', 'Stopped');
+  }
 });
 
 // Initialize default state

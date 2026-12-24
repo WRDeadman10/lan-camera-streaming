@@ -18,7 +18,7 @@ The helper is reached **from the browser, on its own PC**, in both cases. The se
 ```ini
 PORT=3000
 HOST=127.0.0.1            # let the reverse proxy be the only public entry
-ACCESS_PIN=<a long secret>   # never leave the default 123456
+ACCESS_PIN=<a long secret>   # never leave the default 123456; wrong PINs are limited, but a short one can still be guessed
 HOSTED=true               # turns on TRUST_PROXY, turns off mDNS and RTSP, stops "localhost" viewer links
 CORS_ORIGIN=https://lan-camera.duckdns.org
 STUN_SERVERS=stun:stun.l.google.com:19302

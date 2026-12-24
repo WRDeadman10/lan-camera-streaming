@@ -8,6 +8,19 @@ import { RoomManager } from './room-manager.js';
 import { TunnelRelay } from './tunnel-relay.js';
 import { RemoteControlManager } from './remote-control-manager.js';
 import { ControlBridge } from './control-bridge.js';
+import { ClipboardRateLimiter, validateClipboardMessage } from './clipboard-relay.js';
+import { AccessPinGuard } from './access-pin-guard.js';
+
+// A relayed clipboard chunk is up to ~44 KB. When the target connection already holds more unsent packets than this (the
+// engine.io write buffer that tunnel:frame inspects as well) the peer is too slow and the next chunk is dropped instead of
+// queued, so the server never buffers megabytes for a slow viewer.
+const ClipboardRelayMaxQueuedPackets = 16;
+
+// A client whose network vanished (phone leaves Wi-Fi, laptop sleeps) sends no goodbye; only the heartbeat notices. With
+// Socket.IO's defaults (25 s + 20 s) such a sender stayed listed in its room for 45 s. The timeout stays above 10 s so a
+// tunnel-mode frame on a slow uplink cannot be mistaken for a dead connection.
+const HeartbeatIntervalMs = 10000;
+const HeartbeatTimeoutMs = 12000;
 
 // Input event types a remote controller (viewer) may send. Host-side safety controls are deliberately absent.
 const ControllerEventTypes = new Set([
@@ -23,6 +36,12 @@ function getClientIp(socket, trustProxy) {
     if (hops.length > 0) return hops[hops.length - 1];
   }
   return (socket.handshake && socket.handshake.address) || (socket.conn && socket.conn.remoteAddress) || '127.0.0.1';
+}
+
+// Packets the server already queued for a client but the connection has not sent yet (0 when it cannot be told).
+function getQueuedPacketCount(clientSocket) {
+  const engineSocket = clientSocket && clientSocket.conn;
+  return engineSocket && Array.isArray(engineSocket.writeBuffer) ? engineSocket.writeBuffer.length : 0;
 }
 
 export function setupSignaling(httpServer, config, logger) {
@@ -56,9 +75,12 @@ export function setupSignaling(httpServer, config, logger) {
       origin: config.corsOrigin === '*' ? true : config.corsOrigin,
       methods: ['GET', 'POST']
     },
+    pingInterval: HeartbeatIntervalMs,
+    pingTimeout: HeartbeatTimeoutMs,
     maxHttpBufferSize: 1e6 // 1 MB limit to accommodate binary JPEG frames (<=500KB)
   });
 
+  const accessPinGuard = config.accessPinGuard || new AccessPinGuard(logger);
   const failedAttempts = new Map(); // client address -> { count, blockedUntil, lastAttemptAt }
 
   // Forget old failure records so a long-running server (days of uptime on a VM) does not accumulate one per visitor.
@@ -129,6 +151,17 @@ export function setupSignaling(httpServer, config, logger) {
     qualityEventTimes.delete(socketId);
   }
 
+  // Clipboard sync relay (docs/architecture.md section 26.5): flood limits per sending socket, and per recipient socket the
+  // id of the transfer that was cut short because the recipient is too slow, so its remaining chunks are skipped.
+  // Only socket ids and transfer ids are kept here; clipboard content is never stored.
+  const clipboardRateLimiter = new ClipboardRateLimiter();
+  const clipboardAbandonedTransfers = new Map(); // recipient socketId -> transfer id
+
+  function forgetClipboardState(socketId) {
+    clipboardRateLimiter.forget(socketId);
+    clipboardAbandonedTransfers.delete(socketId);
+  }
+
   // Tell the room's sender when MJPEG consumers appear or disappear so it uploads frames only on demand
   if (config.mjpegStreamer) {
     config.mjpegStreamer.onDemandChange = (roomId, active) => {
@@ -162,9 +195,10 @@ export function setupSignaling(httpServer, config, logger) {
           return;
         }
 
-        const { roomId, role, pin, mediaMode, reconnect, senderToken } = payload;
+        const { role, pin, mediaMode, reconnect, senderToken } = payload;
+        // Trimmed once here: " room" passed validation but became a different room than "room".
+        const roomId = typeof payload.roomId === 'string' ? payload.roomId.trim() : payload.roomId;
         const clientIp = getClientIp(socket, config.trustProxy);
-        const targetRoom = typeof roomId === 'string' ? roomId.trim() : 'global';
         // Keyed by address only: including the (attacker-chosen) room id let one client dodge the limit by guessing
         // each PIN against a fresh room name.
         const throttleKey = clientIp;
@@ -239,7 +273,11 @@ export function setupSignaling(httpServer, config, logger) {
         logger.info(`Socket ${socket.id} joined room "${roomId}" as ${role} [mode: ${result.mediaMode}]`);
 
         if (result.role === 'sender') {
-          remoteControlManager.setSenderSocket(roomId, socket.id);
+          // In a studio room only the active camera's PC is the one being controlled; a second camera joining must not
+          // take that over (and must not end remote control when it leaves).
+          if (roomManager.getRoom(roomId)?.senderSocketId === socket.id) {
+            remoteControlManager.setSenderSocket(roomId, socket.id);
+          }
           const viewerQuality = {};
           for (const viewerId of Array.isArray(result.peerSocketIds) ? result.peerSocketIds : []) {
             if (viewerQualityModes.has(viewerId)) {
@@ -281,7 +319,7 @@ export function setupSignaling(httpServer, config, logger) {
             : (result.peerSocketId ? [result.peerSocketId] : []);
           for (const peerId of targetPeers) {
             io.to(peerId).emit('peer:joined', {
-              role,
+              role: result.role, // normalised: the native sender only answers "viewer", not the alias "webrtc-receiver"
               mediaMode: result.mediaMode,
               peerId: socket.id
             });
@@ -328,6 +366,12 @@ export function setupSignaling(httpServer, config, logger) {
 
       // If sender emitted offer with target viewerId (or payload.targetId)
       if (membership.role === 'sender') {
+        if (room.isStudio && room.senderSocketId !== socket.id) {
+          // A viewer shows one camera. Offers of the other studio cameras would replace the picture at random (the last
+          // offer won); a camera offers when it becomes the active one (studio:activate).
+          logger.debug(`Ignored SDP offer from inactive studio camera ${socket.id}`);
+          return;
+        }
         const explicitTargetId = payload.targetId || payload.viewerId;
         if (!explicitTargetId && room.viewerSocketIds.size > 1) {
           // A sender page loaded before multi-viewer support never names a viewer; guessing would hand every
@@ -644,39 +688,69 @@ export function setupSignaling(httpServer, config, logger) {
         }
       }
 
-      if (!leaveResult) {
-        return;
+      if (leaveResult) {
+        logger.info(`Socket ${socket.id} left room "${leaveResult.roomId}"`);
+        announceDeparture(leaveResult);
       }
-      socket.leave(leaveResult.roomId);
-      logger.info(`Socket ${socket.id} left room "${leaveResult.roomId}"`);
-      broadcastParticipants(leaveResult.roomId);
-      if (leaveResult.role === 'sender') {
-        for (const vId of leaveResult.peerSocketIds) {
-          io.to(vId).emit('peer:left', { role: leaveResult.role, peerId: socket.id });
-        }
-        tunnelRelay.cleanRoom(leaveResult.roomId);
-        remoteControlManager.cleanRoom(leaveResult.roomId);
+    }
+
+    // What the others must learn and what must be freed once a socket is no longer a room member. Shared by an explicit
+    // leave, a move to another room and a lost connection, so all three always behave the same.
+    function announceDeparture(leaveResult) {
+      const { roomId, role, promotedSenderId } = leaveResult;
+      socket.leave(roomId);
+      broadcastParticipants(roomId);
+      for (const peerId of leaveResult.peerSocketIds) {
+        io.to(peerId).emit('peer:left', { role, peerId: socket.id });
+      }
+
+      const room = roomManager.getRoom(roomId);
+      if (role === 'sender' && (leaveResult.sendersRemaining === 0 || promotedSenderId)) {
+        // The controlled PC is gone. A camera that takes over has not agreed to remote control, so it starts switched off.
+        remoteControlManager.cleanRoom(roomId);
+      }
+      if ((role === 'sender' && leaveResult.sendersRemaining === 0) || !room) {
+        tunnelRelay.cleanRoom(roomId);
         if (config.mjpegStreamer) {
-          config.mjpegStreamer.clearRoom(leaveResult.roomId);
+          config.mjpegStreamer.clearRoom(roomId);
         }
-      } else if (leaveResult.peerSocketId) {
-        io.to(leaveResult.peerSocketId).emit('peer:left', { role: leaveResult.role, peerId: socket.id });
       }
+
       if (leaveResult.isStudio) {
-        const roomObj = roomManager.getRoom(leaveResult.roomId);
-        const cameras = roomObj && roomObj.senderSocketIds ? Array.from(roomObj.senderSocketIds).map((id, idx) => ({
+        const cameras = room && room.senderSocketIds ? Array.from(room.senderSocketIds).map((id, idx) => ({
           id,
           label: `Camera ${idx + 1}`
         })) : [];
-        io.to(leaveResult.roomId).emit('studio:cameras', { cameras });
-      }
-      if (!roomManager.getRoom(leaveResult.roomId)) {
-        roomChatHistories.delete(leaveResult.roomId);
-        remoteControlManager.cleanRoom(leaveResult.roomId);
-        if (config.mjpegStreamer) {
-          config.mjpegStreamer.clearRoom(leaveResult.roomId);
+        io.to(roomId).emit('studio:cameras', { cameras });
+        if (promotedSenderId) {
+          remoteControlManager.setSenderSocket(roomId, promotedSenderId);
+          io.to(roomId).emit('studio:switched', { activeCameraId: promotedSenderId });
+          for (const viewerId of room.viewerSocketIds) {
+            io.to(promotedSenderId).emit('studio:activate', { viewerId });
+          }
         }
       }
+
+      if (!room) {
+        // Last member gone: free everything keyed by the room id.
+        roomChatHistories.delete(roomId);
+        remoteControlManager.cleanRoom(roomId);
+      }
+    }
+
+    // The lease of a controller that lost its connection is kept for a grace period. When it runs out unused, tell the
+    // room: otherwise the host page shows "Reconnecting (Grace 60s)" for the rest of the session.
+    function announceLeaseExpiry(roomId) {
+      const timer = setTimeout(() => {
+        if (roomManager.getRoom(roomId) && !remoteControlManager.getActiveController(roomId)) {
+          io.to(roomId).emit('control:state', {
+            enabled: remoteControlManager.isControlEnabled(roomId),
+            hasController: false,
+            hasPermanentPassword: remoteControlManager.hasPermanentPassword()
+          });
+        }
+      }, remoteControlManager.gracePeriodMs + 250);
+      timer.unref();
     }
 
     socket.on('room:leave', () => {
@@ -702,7 +776,19 @@ export function setupSignaling(httpServer, config, logger) {
         // The sender page may switch control on before it has joined the room; the shared access PIN is accepted for that
         // one case only. A socket that already sits in a room as a viewer (or in another room) can never use it, and a
         // not-yet-joined caller is never told the session PIN (the real sender receives it in its join acknowledgement).
-        const isPreJoinOwner = !membership && typeof pin === 'string' && pin === config.accessPin;
+        // A room that already has a sender is somebody's PC: only that sender decides, never a stranger with the shared PIN.
+        const currentRoom = roomManager.getRoom(roomId);
+        let isPreJoinOwner = false;
+        if (!membership) {
+          const pinCheck = accessPinGuard.verify(getClientIp(socket, config.trustProxy), pin, config.accessPin);
+          if (pinCheck.retryAfterSeconds > 0) {
+            if (typeof callback === 'function') {
+              callback({ success: false, error: `Too many failed attempts. Please wait ${pinCheck.retryAfterSeconds} seconds before retrying.` });
+            }
+            return;
+          }
+          isPreJoinOwner = pinCheck.ok && roomManager.validateRoomId(roomId) && !(currentRoom && currentRoom.senderSocketId);
+        }
         if (!isRoomSender && !isPreJoinOwner) {
           if (typeof callback === 'function') {
             callback({ success: false, error: 'Unauthorized. Only sender can toggle remote control.' });
@@ -881,7 +967,8 @@ export function setupSignaling(httpServer, config, logger) {
           return;
         }
 
-        const clientIp = socket.handshake.address;
+        // Behind a reverse proxy the handshake address is the proxy's, so one person's wrong PINs locked everybody out.
+        const clientIp = getClientIp(socket, config.trustProxy);
         const leaseResult = remoteControlManager.requestLease(roomId, socket.id, credential, {
           controllerToken,
           clientIp
@@ -1067,6 +1154,98 @@ export function setupSignaling(httpServer, config, logger) {
       }
     });
 
+    // Remote Desktop Control: clipboard sync relay (docs/architecture.md section 26.5, ADR-054).
+    // Opaque chunks travel only between the control-lease holder (viewer) and the room's sender. The server checks the
+    // shape, rate-limits and forwards; it never stores or logs the payload and does not touch the lease activity time
+    // (clipboard traffic is not user input). Every refusal is silent towards the peer (debug log without the payload).
+    socket.on('clipboard:sync', (payload) => {
+      const drop = (reason) => {
+        logger.debug(`Dropped clipboard message from ${socket.id}: ${reason}`);
+      };
+      try {
+        if (!payload || typeof payload !== 'object' || typeof payload.roomId !== 'string' || !payload.msg || typeof payload.msg !== 'object') {
+          drop('payload is not { roomId, msg }');
+          return;
+        }
+        const membership = roomManager.getMembership(socket.id);
+        if (!membership || membership.roomId !== payload.roomId) {
+          drop('socket is not a member of the addressed room');
+          return;
+        }
+        const roomId = membership.roomId;
+        const room = roomManager.getRoom(roomId);
+        if (!room) {
+          drop('room no longer exists');
+          return;
+        }
+
+        // Viewer -> sender needs the control lease; sender -> viewer needs an active controller, who is the only recipient.
+        let targetId = null;
+        let controllerId = null;
+        if (membership.role === 'viewer') {
+          if (!remoteControlManager.isController(roomId, socket.id)) {
+            drop('viewer does not hold the control lease');
+            return;
+          }
+          targetId = room.senderSocketId;
+          controllerId = socket.id;
+        } else if (membership.role === 'sender') {
+          const activeController = remoteControlManager.getActiveController(roomId);
+          if (room.senderSocketId !== socket.id || !activeController) {
+            drop('socket is not the room sender or no controller is active');
+            return;
+          }
+          targetId = activeController.controllerSocketId;
+          // A lease that points at a socket outside the room (stale state) must never receive clipboard content.
+          if (!room.viewerSocketIds.has(targetId)) {
+            drop('active controller is not connected to the room');
+            return;
+          }
+        }
+        const targetSocket = targetId ? io.sockets.sockets.get(targetId) : null;
+        if (!targetSocket) {
+          drop('no connected recipient');
+          return;
+        }
+
+        const budget = clipboardRateLimiter.consume(socket.id, typeof payload.msg.data === 'string' ? payload.msg.data.length : 0);
+        if (!budget.allowed) {
+          if (budget.firstRejection) {
+            logger.warn(`Clipboard rate limit (${budget.reason}) exceeded by ${membership.role} socket ${socket.id}; dropping its clipboard messages until it recovers`);
+          }
+          return;
+        }
+
+        let rejection = 'unknown';
+        const msg = validateClipboardMessage(payload.msg, (reason) => {
+          rejection = reason;
+        });
+        if (!msg) {
+          drop(`malformed message (${rejection})`);
+          return;
+        }
+
+        // Never queue behind a slow peer (same idea as the tunnel:frame fan-out). After one chunk is dropped the rest of
+        // that transfer is skipped as well: a transfer with a hole can never complete and would only load the slow link.
+        if (clipboardAbandonedTransfers.get(targetId) === msg.id) {
+          return;
+        }
+        if (getQueuedPacketCount(targetSocket) > ClipboardRelayMaxQueuedPackets) {
+          clipboardAbandonedTransfers.set(targetId, msg.id);
+          logger.debug(`Dropped clipboard transfer ${msg.id} (${msg.kind}, ${msg.size} bytes): recipient ${targetId} is too slow`);
+          return;
+        }
+        clipboardAbandonedTransfers.delete(targetId);
+
+        if (msg.index === 0) {
+          logger.debug(`Relaying clipboard transfer ${msg.id} (${msg.kind}, ${msg.size} bytes, ${msg.total} chunk(s)) from ${membership.role} ${socket.id} to ${targetId}`);
+        }
+        targetSocket.emit('clipboard:sync', controllerId ? { msg, controllerId } : { msg });
+      } catch (err) {
+        logger.error(`Error in clipboard:sync: ${err.message}`);
+      }
+    });
+
     // Studio camera switcher event
     socket.on('studio:switch', (payload) => {
       const membership = roomManager.getMembership(socket.id);
@@ -1235,6 +1414,7 @@ export function setupSignaling(httpServer, config, logger) {
     socket.on('disconnect', (reason) => {
       logger.debug(`Socket disconnected: ${socket.id} (${reason})`);
       forgetViewerQuality(socket.id);
+      forgetClipboardState(socket.id);
 
       const ctrlEvents = remoteControlManager.handleSocketDisconnect(socket.id);
       for (const ev of ctrlEvents) {
@@ -1247,6 +1427,9 @@ export function setupSignaling(httpServer, config, logger) {
               inGrace: ev.inGrace
             });
           }
+          if (ev.inGrace) {
+            announceLeaseExpiry(ev.roomId);
+          }
         } else if (ev.wasSender) {
           controlBridge.releaseAll();
           if (ev.revokedControllerId) {
@@ -1258,44 +1441,12 @@ export function setupSignaling(httpServer, config, logger) {
       participantNames.delete(socket.id);
       const leaveResult = roomManager.leave(socket.id);
       if (leaveResult) {
-        socket.leave(leaveResult.roomId);
         logger.info(`Socket ${socket.id} disconnected from room "${leaveResult.roomId}"`);
-        broadcastParticipants(leaveResult.roomId);
-        if (leaveResult.role === 'sender') {
-          for (const vId of leaveResult.peerSocketIds) {
-            io.to(vId).emit('peer:left', { role: leaveResult.role, peerId: socket.id });
-          }
-          tunnelRelay.cleanRoom(leaveResult.roomId);
-          remoteControlManager.cleanRoom(leaveResult.roomId);
-          if (config.mjpegStreamer) {
-            config.mjpegStreamer.clearRoom(leaveResult.roomId);
-          }
-        } else {
-          if (leaveResult.peerSocketId) {
-            io.to(leaveResult.peerSocketId).emit('peer:left', { role: leaveResult.role, peerId: socket.id });
-          }
-        }
-        if (leaveResult.isStudio) {
-          const roomObj = roomManager.getRoom(leaveResult.roomId);
-          const cameras = roomObj && roomObj.senderSocketIds ? Array.from(roomObj.senderSocketIds).map((id, idx) => ({
-            id,
-            label: `Camera ${idx + 1}`
-          })) : [];
-          io.to(leaveResult.roomId).emit('studio:cameras', { cameras });
-        }
-        if (!roomManager.getRoom(leaveResult.roomId)) {
-          // Last member gone (e.g. the only viewer dropped after the sender): free everything keyed by the room id.
-          roomChatHistories.delete(leaveResult.roomId);
-          tunnelRelay.cleanRoom(leaveResult.roomId);
-          remoteControlManager.cleanRoom(leaveResult.roomId);
-          if (config.mjpegStreamer) {
-            config.mjpegStreamer.clearRoom(leaveResult.roomId);
-          }
-        }
+        announceDeparture(leaveResult);
       }
     });
   });
 
-  return { io, roomManager, remoteControlManager, controlBridge, roomChatHistories };
+  return { io, roomManager, remoteControlManager, controlBridge, roomChatHistories, clipboardRateLimiter };
 }
 

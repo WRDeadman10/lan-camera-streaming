@@ -107,6 +107,8 @@ own join ack and creates the offer; if the sender is already there, it gets `pee
 * **Frames only flow while a consumer is connected.** The server tells the sender (`mjpeg:demand`) when the first
   consumer connects, and the sender uploads JPEGs only then. Opening the stream before the sender is streaming is fine:
   frames start when it does.
+* `429` with a `Retry-After` header after five different wrong PINs from your address within a minute: every PIN is
+  refused for 30 s. Retrying the same wrong PIN does not count again. RTSP answers `503` with `Retry-After` instead.
 * The PIN is in the query string, so it is in the URL. Do not log that URL.
 * `GET /snapshot/<room>?pin=<pin>` returns one fresh JPEG.
 

@@ -20,6 +20,7 @@ import { embeddedAssets } from './embedded-assets.js';
 import { MdnsBeacon } from './mdns-beacon.js';
 import { VcamShmBridge } from './vcam-shm-bridge.js';
 import { RtspServer } from './rtsp-server.js';
+import { AccessPinGuard } from './access-pin-guard.js';
 import { getAppVersion } from './version.js';
 import { LatestReleaseResolver, createLatestReleaseRedirect } from './release-downloads.js';
 
@@ -76,6 +77,22 @@ export function createServer(config, logger) {
 
   if (config.trustProxy) {
     app.set('trust proxy', 1);
+  }
+
+  const accessPinGuard = new AccessPinGuard(logger);
+  config.accessPinGuard = accessPinGuard;
+
+  // Returns null when the PIN is right, otherwise the answer to send.
+  function getPinRefusal(req, res, pin, wrongPinMessage) {
+    const { ok, retryAfterSeconds } = accessPinGuard.verify(req.ip, pin, config.accessPin);
+    if (ok) {
+      return null;
+    }
+    if (retryAfterSeconds > 0) {
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      return { status: 429, message: `Too many failed attempts. Please wait ${retryAfterSeconds} seconds before retrying.` };
+    }
+    return { status: 401, message: wrongPinMessage };
   }
 
   // Security headers (including comprehensive Content Security Policy)
@@ -207,8 +224,9 @@ export function createServer(config, logger) {
   function requireHelperPin(req, res) {
     if (!config.accessPin) return true;
     const pin = req.headers['x-access-pin'] || req.query.pin;
-    if (pin !== config.accessPin) {
-      res.status(401).json({ success: false, error: 'Unauthorized: invalid access PIN' });
+    const refusal = getPinRefusal(req, res, pin, 'Unauthorized: invalid access PIN');
+    if (refusal) {
+      res.status(refusal.status).json({ success: false, error: refusal.message });
       return false;
     }
     return true;
@@ -365,11 +383,10 @@ export function createServer(config, logger) {
   // Usage in Python: cap = cv2.VideoCapture("http://<host>:3000/stream/<roomId>?pin=123456")
   app.get('/stream/:roomId', (req, res) => {
     const { roomId } = req.params;
-    const pin = req.query.pin;
-
-    if (!pin || pin !== config.accessPin) {
+    const refusal = getPinRefusal(req, res, req.query.pin, 'Unauthorized: Invalid or missing access PIN (?pin=...)');
+    if (refusal) {
       logger.warn(`Unauthorized MJPEG stream request for room "${roomId}"`);
-      res.status(401).send('Unauthorized: Invalid or missing access PIN (?pin=...)');
+      res.status(refusal.status).send(refusal.message);
       return;
     }
 
@@ -395,7 +412,7 @@ export function createServer(config, logger) {
   }
   config.vcamShmBridge = vcamShmBridge;
 
-  const rtspServer = new RtspServer(config.rtspPort || 8554, config.rtspHost || '0.0.0.0', logger, config.accessPin);
+  const rtspServer = new RtspServer(config.rtspPort || 8554, config.rtspHost || '0.0.0.0', logger, config.accessPin, null, accessPinGuard);
   if (config.enableRtsp) {
     rtspServer.start().catch((err) => {
       logger.warn(`Failed to start RTSP server: ${err.message}`);
@@ -449,14 +466,21 @@ export function createServer(config, logger) {
     res.status(204).end();
   });
 
-  app.post('/api/vcam/bridge-frame', express.raw({ type: ['image/jpeg', 'application/octet-stream'], limit: '16mb' }), (req, res) => {
+  // Runs before the body is read, so a refused client cannot make the server buffer up to 16 MB per request.
+  function requireBridgePin(req, res, next) {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Private-Network', 'true');
+    res.setHeader('Access-Control-Expose-Headers', 'Retry-After');
     const pin = req.query.pin || req.headers['x-access-pin'];
-    if (config.accessPin && pin !== config.accessPin) {
-      res.status(401).send('Unauthorized: Invalid PIN');
+    const refusal = config.accessPin ? getPinRefusal(req, res, pin, 'Unauthorized: Invalid PIN') : null;
+    if (refusal) {
+      res.status(refusal.status).send(refusal.message);
       return;
     }
+    next();
+  }
+
+  app.post('/api/vcam/bridge-frame', requireBridgePin, express.raw({ type: ['image/jpeg', 'application/octet-stream'], limit: '16mb' }), (req, res) => {
     const roomId = req.query.room;
     const body = req.body;
     const format = req.query.format;
@@ -512,10 +536,9 @@ export function createServer(config, logger) {
   // Single JPEG frame snapshot endpoint
   app.get('/snapshot/:roomId', async (req, res) => {
     const { roomId } = req.params;
-    const pin = req.query.pin;
-
-    if (!pin || pin !== config.accessPin) {
-      res.status(401).send('Unauthorized: Invalid or missing access PIN (?pin=...)');
+    const refusal = getPinRefusal(req, res, req.query.pin, 'Unauthorized: Invalid or missing access PIN (?pin=...)');
+    if (refusal) {
+      res.status(refusal.status).send(refusal.message);
       return;
     }
 

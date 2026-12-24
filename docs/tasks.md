@@ -718,6 +718,16 @@ Decision: **ADR-025**.
 - [x] `tests/release-downloads.test.js` (11 tests); existing download tests pin `DOWNLOADS_FROM_GITHUB=false`. Live check against GitHub: both routes answer 302 to the 1.0.46 assets and the followed download is 200.
 - [ ] Browser check of the viewer "Download Driver" link (hidden iframe following the redirect) in real Chrome.
 
+### P4.28 — Session Lifecycle Audit: Ghost Senders and Inconsistent Reconnects (ADR-055)
+- [x] Ghost sender after Back/Stop during a start or rejoin; streams ended by download and app links; 45 s ghosts after a lost network.
+- [x] Dead media paths recover by themselves; control lease, control toggle and PIN survive a reconnect; wrong PIN is not retried.
+- [x] Sender token ownership, stranger access to `control:enable`, control PIN lockout behind a proxy, studio camera hand-over.
+- [x] Tests: `tests/room-lifecycle.test.js`, `tests/sender-lifecycle.test.js` (runs the real `sender.js` under jsdom). All of them fail on the previous code.
+- [x] Rate-limit wrong access PINs on HTTP routes, RTSP and pre-join `control:enable` (ADR-056; `tests/access-pin-guard.test.js`, `tests/viewer-vcam-pump.test.js`).
+- [ ] RTSP: bound the request buffer and drop frames for slow clients (memory grows without limit today).
+- [ ] Studio: `control:state` is broadcast to every camera page and switches their "remote control" toggle too.
+- [ ] Live check on a real phone (Back button, Wi-Fi to mobile data) and on the hosted server.
+
 ### P4.25 — Full Audit, Hosted (Oracle) Topology and Helper Hardening (ADR-051, ADR-052)
 Board: `docs/kanban.md`.
 - [x] Root cause of "remote control broken on the Oracle server": page routed helper calls through the server's own `127.0.0.1`. New `helper-transport.js` (direct route + port scan + proxy fallback), 16 unit tests (`tests/helper-transport.test.js`).

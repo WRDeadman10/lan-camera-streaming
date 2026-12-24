@@ -771,6 +771,26 @@ export async function initializeVersionBadge() {
   return null;
 }
 
+/**
+ * Close a Socket.IO connection while the page is being left (pagehide). A WebSocket closes together with the page and the
+ * server notices at once. With HTTP long-polling the browser cancels the page's last request, so behind a proxy that hides
+ * the lost connection the server would list this client until the heartbeat expires; a beacon is still delivered then.
+ * @param {Object|null} socket Socket.IO client socket
+ * @param {Object} [navigatorObject]
+ */
+export function closeSocketOnPageLeave(socket, navigatorObject = navigator) {
+  if (!socket) {
+    return;
+  }
+  const engine = socket.io ? socket.io.engine : null;
+  const isPolling = Boolean(engine && engine.id && engine.transport && engine.transport.name === 'polling');
+  if (isPolling && typeof navigatorObject.sendBeacon === 'function') {
+    const engineClosePacket = '1';
+    navigatorObject.sendBeacon(`/socket.io/?EIO=4&transport=polling&sid=${encodeURIComponent(engine.id)}`, engineClosePacket);
+  }
+  socket.disconnect();
+}
+
 // Auto-run badge initialization on document readiness
 if (typeof document !== 'undefined') {
   if (document.readyState === 'loading') {

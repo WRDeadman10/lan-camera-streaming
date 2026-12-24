@@ -97,7 +97,7 @@ describe('Ubuntu / Linux Startup Script (start.sh) Verification', () => {
 
     const output = execSync(`"${bashBinary}" "${startShPath}" --help`, {
       encoding: 'utf8',
-      timeout: 5000
+      timeout: 30000 // the first bash start after a reboot can take longer than 5 s
     });
 
     assert.ok(output.includes('LAN Camera Streaming'), 'Output must contain application header');

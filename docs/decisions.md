@@ -1220,6 +1220,45 @@ With the server on an Oracle VM (`https://lan-camera.duckdns.org`) and the helpe
 - CSP `frame-src` now allows `https://github.com` and `https://*.githubusercontent.com` because the viewer starts the driver download in a hidden iframe (so the page never unloads on a live stream) and the iframe follows the redirect.
 - Consequence: publish the installers as release assets of those two repos (as done for 1.0.46); a build that only exists in `dist/` is served only when GitHub has no matching asset.
 
+## ADR-054 — Clipboard sync (text and images) during remote control
+
+**Status:** accepted (2026-12-11), implementation in progress (see tasks P4.27)
+
+- **Requirement (owner):** while a viewer controls a host, the clipboards of both PCs stay in sync automatically in both directions, for text and images. No toast, no host switch ("internal tool, sync all").
+- **Where the host clipboard is touched:** only by the native helper. A browser page cannot read the clipboard in the background, and the helper already runs on the controlled PC with the input privileges. The viewer uses the async Clipboard API (Chromium grants silent reads after one permission; Firefox, Safari and touch devices only receive).
+- **One wire message everywhere** (`type: "clipboard"`, base64 chunks of 32 KiB, text <= 1 MiB, PNG <= 8 MiB, one open transfer per direction). Relays (server, sender page) validate and forward; only the viewer and the helper reassemble. This keeps the server stateless (nothing stored, nothing logged) and lets the same code serve the page path (viewer -> sender page -> helper WebSocket) and the background-service path (viewer -> helper DataChannel).
+- **Authorization:** only the control-lease holder may send or receive. The server enforces it for `clipboard:sync`; the sender page enforces `activeControllerId`; the helper's own WebRTC sender tracks the active controller from the server's control events (stricter than pointer/keyboard input on that channel). The helper pushes host changes only to connections that subscribed and never pushes the clipboard that existed before the subscription.
+- **Loop and echo protection:** content hash (FNV-1a 64) plus the Windows clipboard sequence number on the host, hash of what the viewer just wrote on the viewer.
+- **Paste correctness:** the viewer holds a paste shortcut (and the events behind it, in order) until its local clipboard has been compared and sent, so the host never pastes stale content.
+- **Alternatives rejected:** a server-side clipboard store (privacy, state), polling by the sender page through HTTP (no push, proxy route has none), sending files (not requested), base64 inside the JSON for whole 8 MB images in one message (exceeds DataChannel and WebSocket frame limits).
+- **Known limits:** plain `http://<LAN IP>` is not a secure context, so the viewer there can receive but not read its own clipboard (use https or localhost); no HTML/rich text/file lists; the HTTP-only helper route has no clipboard.
+
+## ADR-055 — A page that says "stopped" is never in the room (session lifecycle)
+
+**Status:** accepted (2026-12-24)
+
+- **Problem (owner):** a sender that pressed Back sometimes stayed listed in its room. Reproduced in Chrome: opening the camera and joining are asynchronous, and nothing cancelled them. Leaving or stopping while the camera was opening still joined the room afterwards, with the camera on and the page showing "Start Streaming".
+- **Session generation:** `sender.js` numbers every start/stop cycle (`sessionGeneration`). Each step after an `await` or an acknowledgement checks `isCurrentSession(generation)` and releases what it opened when the session is over. New asynchronous steps in start, rejoin or source switching must do the same.
+- **`pagehide` ends a session, `beforeunload` does not.** `beforeunload` also fires for downloads and `lancam-control://` links, so "Launch Helper" and "Download helper" silently ended the live stream. `pagehide` leaves the room and closes the socket (also before the back/forward cache); with HTTP long-polling a beacon delivers the goodbye.
+- **Heartbeat 10 s + 12 s** instead of 25 s + 20 s: a client whose network vanished is dropped after at most 22 s instead of 45 s. The timeout stays above 10 s because of large tunnel-mode frames on slow uplinks.
+- **Failed media paths are re-offered** by the sender after 1, 5 and 15 s, then it gives up until the viewer clicks Reconnect.
+- **Remote control survives a drop:** the viewer returns its `controllerToken` (it read a field that does not exist, so it was refused for 60 s after every reconnect); the sender switches control back on with the same PIN after a rejoin; the end of an unused grace period is announced.
+- **Permanent refusals are not retried** (`SENDER_BUSY`, `INVALID_PIN`, `INVALID_ROOM_ID`, `MODE_MISMATCH`): retrying a wrong PIN every 3 s locked out everybody behind the same address.
+- **Access:** a socket outside the room can no longer switch remote control on or off for a room that has a sender. Control PIN lockout uses the real client address behind a proxy.
+- **Studio rooms:** only the active camera may offer; when it leaves, the next camera is activated with remote control off.
+
+## ADR-056 — Wrong access PINs are limited on HTTP and RTSP
+
+**Status:** accepted (2026-12-24)
+
+- **Problem:** only `room:join` limited wrong PINs. `/stream`, `/snapshot`, `/api/helper/*`, `/api/vcam/bridge-frame`, RTSP and `control:enable` from outside a room answered an unlimited number of guesses for the same PIN.
+- **Decision:** one `AccessPinGuard` (`src/server/access-pin-guard.js`) per server, shared by those routes: 5 different wrong PINs from one address within 60 s refuse that address for 30 s, also with the right PIN. HTTP answers `429` with `Retry-After`; RTSP answers `503` with `Retry-After` (RTSP 1.0 has no 429).
+- **Different PINs are counted, not failed requests.** The virtual camera driver retries an outdated PIN about every second and the viewer page uploads up to 30 frames per second; counting requests would lock out the user's own PC. Requests without a PIN do not count either (RTSP players ask once before sending credentials).
+- **A right PIN does not reset the count,** otherwise somebody streaming from the same address would reset it for a guesser.
+- **Joins keep their own counter** (5 failed joins, 30 s), so guesses on these routes never stop anybody from joining a room.
+- **Viewer page:** a `429` pauses the virtual camera upload until `Retry-After` instead of stopping it, and the upload uses the PIN the page joined with, not the text currently in the PIN field.
+- **Known limits:** an address still gets about 10 guesses per minute (plus 10 joins), so a public server needs a long PIN and never the default. Behind a tunnel or proxy without `TRUST_PROXY=true` all visitors share one address, so a guesser there pauses these routes for all of them; streams that are already open continue. With `TRUST_PROXY=true` the port itself must not be reachable from outside, because a direct client could invent addresses.
+
 ## Open decisions to revisit after the first working stream
 
 - Whether to code-sign the installer and executables (ADR-024).

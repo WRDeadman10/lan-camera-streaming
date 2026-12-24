@@ -29,11 +29,11 @@ export class RoomManager {
 
   createOrJoinRoom(roomId, role, socketId, pin, mediaMode = 'webrtc', options = {}) {
     if (!this.validatePin(pin)) {
-      return { success: false, error: 'Invalid access PIN' };
+      return { success: false, error: 'Invalid access PIN', code: 'INVALID_PIN' };
     }
 
     if (!this.validateRoomId(roomId)) {
-      return { success: false, error: 'Invalid Room ID. Must be 3-32 alphanumeric characters.' };
+      return { success: false, error: 'Invalid Room ID. Must be 3-32 alphanumeric characters.', code: 'INVALID_ROOM_ID' };
     }
 
     // Support canonical roles: 'camera-sender' / 'sender', 'webrtc-receiver' / 'viewer', 'studio-sender'
@@ -74,7 +74,8 @@ export class RoomManager {
       if (room.mediaMode !== normalizedMode) {
         return {
           success: false,
-          error: `Media mode mismatch. This room is configured for "${room.mediaMode}" mode.`
+          error: `Media mode mismatch. This room is configured for "${room.mediaMode}" mode.`,
+          code: 'MODE_MISMATCH'
         };
       }
       if (isStudioSender || (options && options.studioMode)) {
@@ -121,11 +122,15 @@ export class RoomManager {
             return { success: false, error: 'Room already has an active sender.', code: 'SENDER_BUSY' };
           }
         } else {
+          // The token proves "I am the sender that owns this room". When the slot was free the newcomer owns it from now on:
+          // keeping the previous sender's token would let that sender throw its successor out when it reconnects.
+          const isNewOccupant = room.senderSocketId !== socketId;
+          const offeredToken = options && typeof options.senderToken === 'string' ? options.senderToken : '';
+          if (!room.senderToken || (isNewOccupant && room.senderToken !== offeredToken)) {
+            room.senderToken = offeredToken || crypto.randomUUID();
+          }
           room.senderSocketId = socketId;
           room.senderSocketIds.add(socketId);
-          if (!room.senderToken) {
-            room.senderToken = (options && options.senderToken) || crypto.randomUUID();
-          }
         }
       }
     } else {
@@ -178,10 +183,10 @@ export class RoomManager {
       return { success: false, error: 'Room already has an active sender.', code: 'SENDER_BUSY' };
     }
     if (room.senderToken && options.senderToken && options.senderToken !== room.senderToken) {
-      return { success: false, error: 'Unauthorized sender eviction: invalid sender token.' };
+      return { success: false, error: 'Unauthorized sender eviction: invalid sender token.', code: 'SENDER_BUSY' };
     }
     if (room.senderToken && !options.senderToken) {
-      return { success: false, error: 'Unauthorized sender eviction: senderToken required.' };
+      return { success: false, error: 'Unauthorized sender eviction: senderToken required.', code: 'SENDER_BUSY' };
     }
     return null;
   }
@@ -244,6 +249,7 @@ export class RoomManager {
 
     let peerSocketId = null;
     let peerSocketIds = [];
+    const wasActiveSender = role === 'sender' && room.senderSocketId === socketId;
     if (role === 'sender') {
       if (room.senderSocketIds) {
         room.senderSocketIds.delete(socketId);
@@ -273,7 +279,17 @@ export class RoomManager {
       room.lastActiveAt = Date.now();
     }
 
-    return { roomId, role, peerSocketId, peerSocketIds, socketId, isStudio: Boolean(room.isStudio) };
+    return {
+      roomId,
+      role,
+      peerSocketId,
+      peerSocketIds,
+      socketId,
+      isStudio: Boolean(room.isStudio),
+      sendersRemaining,
+      // Studio rooms only: the camera that takes over because the active one left
+      promotedSenderId: wasActiveSender ? room.senderSocketId : null
+    };
   }
 
   cleanStaleRooms(maxAgeMs = 24 * 60 * 60 * 1000) {
