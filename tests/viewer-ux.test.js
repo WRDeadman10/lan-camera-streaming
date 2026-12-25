@@ -423,7 +423,8 @@ test('phone keyboard: the first tap can focus the input, Ctrl plus a letter is a
   element('btnModCtrl').dispatchEvent(mouseDown);
   assert.equal(mouseDown.defaultPrevented, true, 'the input keeps the focus');
   element('btnModCtrl').click();
-  input.dispatchEvent(new window.InputEvent('beforeinput', { data: 'c' }));
+  input.value += 'c';
+  input.dispatchEvent(new window.InputEvent('input', { data: 'c' }));
   element('btnDismissKeyboard').click();
   assert.deepEqual(socket.controlInputs(), [
     { type: 'key_down', code: 'ControlLeft' },

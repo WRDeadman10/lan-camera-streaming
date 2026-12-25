@@ -359,6 +359,10 @@ export class ZoomController {
         this.isPinching = false;
         this.twoFingerMode = null;
       }
+      if (e.touches.length === 1) {
+        // The finger that stays pans on from where it is, not from the middle of the pinch
+        this.lastTouchPosition = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      }
       if (e.touches.length === 0) {
         this.isPanning = false;
         this.twoFingerMode = null;

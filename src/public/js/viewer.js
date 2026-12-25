@@ -1487,6 +1487,14 @@ function leaveRoom() {
 btnJoin.addEventListener('click', joinRoom);
 btnLeave.addEventListener('click', leaveRoom);
 
+/**
+ * The browser fixes the size of a fullscreen element, so the picture could not make room for the phone keyboard. On touch
+ * devices the page goes fullscreen instead, and the picture fills it by style.
+ */
+function getFullscreenTarget() {
+  return matchesMedia('(pointer: coarse)') ? document.documentElement : videoWrapper;
+}
+
 function showFullscreenUnsupported() {
   showToast('Fullscreen is not supported in this browser', 'warn');
 }
@@ -1497,11 +1505,11 @@ btnFullscreen.addEventListener('click', () => {
   } else if (document.webkitFullscreenElement) {
     document.webkitExitFullscreen();
   } else if (typeof videoWrapper.requestFullscreen === 'function') {
-    videoWrapper.requestFullscreen().catch((err) => {
+    getFullscreenTarget().requestFullscreen().catch((err) => {
       logDiagnostic(`Fullscreen error: ${err.message}`, 'WARN');
     });
   } else if (typeof videoWrapper.webkitRequestFullscreen === 'function') {
-    videoWrapper.webkitRequestFullscreen();
+    getFullscreenTarget().webkitRequestFullscreen();
   } else if (typeof remoteVideo.webkitEnterFullscreen === 'function' && currentMediaMode !== 'tunnel-relay') {
     try {
       remoteVideo.webkitEnterFullscreen(); // iPhone: only a video element can be fullscreen
@@ -1573,7 +1581,7 @@ function enterFullscreenForKeyboardCapture(isExplicit = false) {
   if (!isExplicit && matchesMedia('(pointer: coarse)')) {
     return; // no physical keyboard to capture on a touch device
   }
-  videoWrapper.requestFullscreen().then(() => {
+  getFullscreenTarget().requestFullscreen().then(() => {
     hasAutoFullscreen = true;
     if (!isControlActive) {
       exitAutoFullscreen();
@@ -2775,6 +2783,9 @@ function setupRemoteControlHandlers() {
   window.addEventListener('blur', () => {
     if (isControlActive) {
       sendControlInput({ type: 'release_all' });
+      if (mobileRemoteController) {
+        mobileRemoteController.releaseHeldModifiers(); // the key bar must not show Ctrl as held any more
+      }
     }
   });
 }

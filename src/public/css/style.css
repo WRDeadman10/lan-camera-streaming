@@ -2098,8 +2098,7 @@ details[open] > .collapsible-summary::after {
   border-radius: var(--radius-lg);
   width: 100%;
   max-width: 440px;
-  max-height: calc(100vh - 32px);
-  max-height: calc(100dvh - 32px);
+  max-height: 100%; /* of the overlay, which leaves out an open phone keyboard */
   display: flex;
   flex-direction: column;
   box-shadow: var(--shadow-md);
@@ -3071,6 +3070,24 @@ body.chat-drawer-open {
   border-color: rgba(239, 68, 68, 0.3);
 }
 
+.modifier-key-scroll {
+  display: flex;
+  align-items: center;
+  justify-content: safe center;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.modifier-key-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.modifier-key-btn {
+  flex-shrink: 0;
+}
+
 .mobile-keyboard-input {
   opacity: 0;
   position: absolute;
@@ -3079,6 +3096,10 @@ body.chat-drawer-open {
   height: 1px;
   top: 0;
   left: 0;
+  padding: 0;
+  border: 0;
+  -webkit-user-select: text; /* Safari does not type into a field that inherits "none" from the picture */
+  user-select: text;
 }
 
 /* Control Bottom Sheets */
@@ -3346,7 +3367,7 @@ body.chat-drawer-open {
 }
 
 .app-toast {
-  pointer-events: auto;
+  pointer-events: none; /* only a message: it must not block the button under it */
   padding: 8px 18px;
   border-radius: var(--radius-pill);
   font-size: 0.84rem;
@@ -3661,4 +3682,106 @@ body.control-toolbar-open .chat-floating-btn {
 
 body.control-toolbar-open.control-keyboard-open .chat-floating-btn {
   bottom: calc(120px + env(safe-area-inset-bottom));
+}
+
+body.control-toolbar-open .app-toast-container {
+  bottom: calc(72px + env(safe-area-inset-bottom));
+}
+
+/* Fullscreen on touch devices: the page is the fullscreen element and the picture fills it */
+body.is-fullscreen {
+  overflow: hidden;
+}
+
+.video-container.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 700;
+}
+
+/* Phone keyboard open (mobile-control.js sets the --typing-* values to the part of the page above the keyboard):
+   the picture fills that part, the key bar is directly above the keyboard and everything else makes room */
+body.control-typing {
+  overflow: hidden;
+}
+
+body.control-typing #videoWrapper {
+  position: fixed;
+  inset: auto;
+  top: var(--typing-top);
+  left: var(--typing-left);
+  width: var(--typing-width);
+  height: calc(var(--typing-height) - var(--typing-bar-height));
+  z-index: 700;
+}
+
+body.control-typing .mobile-modifier-bar {
+  top: calc(var(--typing-top) + var(--typing-height));
+  bottom: auto;
+  left: var(--typing-left);
+  right: auto;
+  width: var(--typing-width);
+  transform: translateY(-100%);
+}
+
+body.control-typing .control-bottom-sheet {
+  top: calc(var(--typing-top) + var(--typing-height));
+  bottom: auto;
+  max-height: var(--typing-height);
+}
+
+body.control-typing .control-bottom-sheet.open {
+  transform: translateY(-100%);
+}
+
+body.control-typing .app-toast-container {
+  top: calc(var(--typing-top) + 12px);
+  bottom: auto;
+}
+
+body.control-typing .mobile-control-toolbar,
+body.control-typing .floating-expand-toolbar-pill,
+body.control-typing .chat-floating-btn {
+  display: none !important;
+}
+
+/* A phone lying on its side has less than 200px above the keyboard */
+@media (max-height: 480px) {
+  .modal-overlay {
+    padding: 8px;
+  }
+
+  .modal-card {
+    overflow-y: auto;
+  }
+
+  .modal-card > * {
+    flex-shrink: 0;
+  }
+
+  body.control-typing .floating-zoom-controls {
+    right: 8px;
+    gap: 4px;
+  }
+
+  body.control-typing .floating-zoom-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  body.control-typing .floating-zoom-pill {
+    display: none !important;
+  }
+}
+
+/* Seven buttons side by side on the narrowest phones */
+@media (max-width: 360px) {
+  .mobile-control-toolbar {
+    padding-left: 2px;
+    padding-right: 2px;
+  }
+
+  .mobile-control-toolbar .toolbar-btn {
+    padding: 8px 4px;
+  }
 }

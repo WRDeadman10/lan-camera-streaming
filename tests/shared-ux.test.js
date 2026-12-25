@@ -162,6 +162,27 @@ describe('Page helpers', () => {
     assert.equal(document.activeElement, element('opener'));
   });
 
+  test('an open phone keyboard does not cover the buttons of a dialog', () => {
+    installPage('<div id="appShell"></div><div id="dialog" style="display: none;"><input id="field"></div>');
+    const viewport = new window.EventTarget();
+    Object.assign(viewport, { height: window.innerHeight, offsetTop: 0, scale: 1 });
+    window.visualViewport = viewport;
+    const dialog = element('dialog');
+    element('field').scrollIntoView = () => {};
+    ui.openModal(dialog, element('field'));
+    viewport.height = window.innerHeight - 300;
+    viewport.offsetTop = 20;
+    viewport.dispatchEvent(new window.Event('resize'));
+    assert.deepEqual([dialog.style.top, dialog.style.height], ['20px', `${window.innerHeight - 300}px`]);
+    viewport.height = window.innerHeight;
+    viewport.dispatchEvent(new window.Event('resize'));
+    assert.deepEqual([dialog.style.top, dialog.style.height], ['', '']);
+    ui.closeModal(dialog);
+    viewport.height = window.innerHeight - 300;
+    viewport.dispatchEvent(new window.Event('resize'));
+    assert.equal(dialog.style.height, '', 'a closed dialog no longer follows the keyboard');
+  });
+
   test('a dialog that was moved into the fullscreen video container stays usable', () => {
     installPage('<div id="appShell"><div id="videoWrapper"><div id="dialog" style="display: none;"></div></div></div>');
     ui.openModal(element('dialog'));

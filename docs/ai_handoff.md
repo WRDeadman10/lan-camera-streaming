@@ -102,6 +102,12 @@ Version: `package.json` is 1.0.45.
   - Verified embedded asset generation with 23 embedded files (`npm run build:assets`).
 - **Not verified:** Live manual end-to-end chat across two physical devices on separate Wi-Fi networks.
 
+## Modified files (2026-12-25: ADR-060 typing and touch on phones)
+
+- `src/public/js/mobile-control.js` (typing layout, `diffTypedText()`, touch fixes), `zoom-controller.js`, `viewer.js` (`getFullscreenTarget()`), `ui-utils.js` (dialogs follow the visible part of the page), `viewer.html` (hidden input inside `#videoWrapper`, more keys in the bar), `css/style.css`.
+- Tests: `mobile-control-ui`, `shared-ux`, `viewer-ux`. The whole suite passes (685).
+- Checked in Chrome with a simulated phone keyboard (390x844, 844x390, 320x568, fullscreen). **Next task:** the same on a real Android phone and iPhone.
+
 ## Modified files (2026-12-25: ADR-059 remote control and RDP audit)
 
 - `remote-control-helper` (branch `fix/rdp-handover-and-control`): `WebRtcSender` (join by token, lease check, eviction, repair), `ServiceHost` (keepScreen, user helper, server approval, request owner), `LoopbackServer`, `main.cpp` (hook, DPI), `InputInjector`, `SafetyManager`, `KeycodeMapper`, `ScreenCapturer`, `H264Encoder` (rotation), `HostStreamConfig.h`, `DataPaths.h`.

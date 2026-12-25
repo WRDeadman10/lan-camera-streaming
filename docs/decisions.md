@@ -1298,6 +1298,19 @@ With the server on an Oracle VM (`https://lan-camera.duckdns.org`) and the helpe
 - **PC without a monitor:** the installer only staged the MttVDD driver, which creates no device by itself. It now offers a virtual display as an option (`--install-display`), ticked only when no monitor is found, because on any other PC it is an extra screen on which windows can get lost. It is removed on uninstall only when this program created it. An existing MttVDD device and settings path are left alone.
 - **Known limits:** when a page shares a second monitor, the browser does not say which one.
 
+## ADR-060 — The picture stays above the phone keyboard, and typed text is compared instead of trusted
+
+**Status:** accepted (2026-12-25)
+
+- **Problem (owner):** when typing while controlling from a phone, the page scrolls down and the picture cannot be seen.
+- **Causes:** (1) the hidden input that opens the phone keyboard was in the key bar at the bottom of the page, and browsers scroll a focused field into view above the keyboard; on a 390x844 phone 26 px of the picture stayed visible. (2) Every input event was sent as new text, but keyboards with word suggestions report the whole word again with each letter ("hhehelhello"), corrections could not remove anything, and Backspace is not reported at all for an empty field.
+- **Layout:** the input is inside `#videoWrapper` and is focused with `preventScroll`. While the keyboard is open (`body.control-typing`), the picture fills the part of the page above it and the key bar is directly on top of the keyboard. `mobile-control.js` follows `window.visualViewport` and sets `--typing-*`; this needs no browser-specific viewport setting and works for iOS and Android alike. The picture keeps its size, and the zoomed view shows the remote cursor. Closing the keyboard with the phone's own button ends the layout.
+- **Fullscreen:** a fullscreen element always has the full height, so on touch devices the page becomes the fullscreen element instead of `#videoWrapper`.
+- **Text:** the hidden input starts with invisible characters and keeps the current text; `diffTypedText()` turns each change into Backspace presses and new text. A tap, a special key or a held Ctrl/Alt/Win starts a new text, because the remote text cursor may be elsewhere.
+- **Touch:** a trembling finger no longer moves the cursor before a click; the cursor is equally fast in both directions; a tap clicks where the arrow is drawn, also when it was outside the zoomed view; a pinch no longer scrolls the remote PC first; lifting one of two fingers no longer makes the cursor or the view jump. In Touch mode a drag moves the zoomed view, tap-and-hold drags on the remote PC, and the black area beside the picture is not clickable.
+- **Also:** arrows, Tab, Esc and Del are in the key bar; dialogs stay above the keyboard; messages no longer block the buttons under them.
+- **Known limits:** checked in Chrome with a simulated keyboard, not on a real phone. According to a report to Mozilla, Firefox for Android does not announce the keyboard in fullscreen; there the key bar may be covered until fullscreen is left.
+
 ## Open decisions to revisit after the first working stream
 
 - Whether to code-sign the installer and executables (ADR-024).

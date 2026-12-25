@@ -553,7 +553,8 @@ Coordinate translation maps from mobile viewport client pixels `(clientX, client
 - **Collapsible Bottom Dock:** Modeled on TeamViewer's mobile UI, featuring Exit, Keyboard, Mode Switcher, Shortcuts, Special Keys, Sensitivity Settings, and Collapse/Expand actions.
 - **Auxiliary Modifier Row:** Positioned above the mobile keyboard with `Shift`, `Ctrl`, `Alt`, and `Win` keys with latching/held visual states.
 - **Special Keys & Shortcuts:** Matrix grid with function keys (`F1`-`F12`), navigation (`Ins`, `Del`, `Home`, `End`, `PgUp`, `PgDn`), arrows, and working shortcuts (`Ctrl+C`, `Ctrl+V`, `Win+PrtScn`, `Win+Tab`, `Ctrl+S`).
-- **Unicode Text Injection:** An invisible mobile `<input>` captures committed IME text, sending `{"type":"text", "text":"..."}` packets executed via Windows `KEYEVENTF_UNICODE`.
+- **Typing layout (ADR-060):** While the phone keyboard is open, `body.control-typing` fits `#videoWrapper` and the key bar into `window.visualViewport`. On touch devices the page, not `#videoWrapper`, is the fullscreen element.
+- **Unicode Text Injection:** Typed text is the difference between two states of the input (`diffTypedText()`). An invisible mobile `<input>` captures committed IME text, sending `{"type":"text", "text":"..."}` packets executed via Windows `KEYEVENTF_UNICODE`.
 
 ### 18.5 Mobile Viewport Gesture Isolation & Feed Panning (ADR-040)
 - **Touch Action & Boundary Isolation:** .video-container, #videoWrapper, #remoteVideo, and #remoteCanvas enforce 	ouch-action: none and overscroll-behavior: none, completely isolating user gestures on the feed from document body scroll and browser-level pinch-to-zoom.

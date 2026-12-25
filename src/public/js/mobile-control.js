@@ -7,7 +7,52 @@
  * Strictly adheres to AGENTS.md conventions (explicit types, no var, K&R braces).
  */
 
-import { translateScreenCoordinates, getScreenCoordinatesFromNormalized } from './control-coords.js';
+import { calculateVideoRenderBox, translateScreenCoordinates, getScreenCoordinatesFromNormalized } from './control-coords.js';
+
+// A phone keyboard reports Backspace only while there is something to delete, so invisible characters stand in front of
+// the typed text in the hidden input.
+const TypingPadCharacter = '\u200B';
+const TypingPad = TypingPadCharacter.repeat(64);
+const MinTypingPadLength = 8;
+const MaxTypingBufferLength = 300;
+const MaxTextEventLength = 500; // the server refuses more than 1000 in one event
+
+// Keys that are sent as a key press; everything else typed in the hidden input arrives as text. The names are the DOM codes.
+const ForwardedKeys = new Set([
+  'Backspace', 'Enter', 'Tab', 'Escape', 'Delete', 'Insert', 'Home', 'End', 'PageUp', 'PageDown',
+  'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown',
+  'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12'
+]);
+
+const MinKeyboardHeightPx = 120; // less than this is the address bar of the browser, not a keyboard
+const KeyboardClosedDelayMs = 300; // turning the phone reports a full-height page for a moment
+const TapSlopPx = 4;
+const SameTapDistancePx = 24;
+const CursorViewMarginPx = 24;
+
+/**
+ * What a change of the hidden input means on the remote PC. Word suggestions and corrections rewrite text that was
+ * already sent, so the whole value is compared instead of trusting the single input event.
+ * @param {string} previous
+ * @param {string} next
+ * @returns {{ backspaces: number, text: string }}
+ */
+export function diffTypedText(previous, next) {
+  const before = Array.from(previous);
+  const after = Array.from(next);
+  let common = 0;
+  while (common < before.length && common < after.length && before[common] === after[common]) {
+    common += 1;
+  }
+  const removed = before.slice(common);
+  const removedText = removed.filter((character) => character !== TypingPadCharacter);
+  const text = after.slice(common).filter((character) => character !== TypingPadCharacter).join('');
+  let backspaces = removedText.length;
+  if (backspaces === 0 && removed.length > 0 && text === '') {
+    backspaces = 1; // only invisible characters are gone: one press of Backspace, however many the keyboard took
+  }
+  return { backspaces, text };
+}
 
 export class MobileRemoteController {
   /**
@@ -48,6 +93,8 @@ export class MobileRemoteController {
     this.lastTouchX = 0;
     this.lastTouchY = 0;
     this.lastTapTime = 0;
+    this.lastTapX = 0;
+    this.lastTapY = 0;
     this.isDoubleTapDragging = false;
     this.longPressTimer = null;
     this.isLongPressed = false;
@@ -55,6 +102,16 @@ export class MobileRemoteController {
     this.lastTwoFingerY = 0;
     this.moveThrottleTimer = null;
     this.pendingMoveCoords = null;
+    this.hasMoved = false;
+
+    // Typing with the phone keyboard
+    this.isTyping = false;
+    this.typedValue = TypingPad;
+    this.pictureWidth = 0; // width of the whole picture on this screen that is kept while the keyboard opens and closes
+    this.isFittingPicture = false;
+    this.typingSize = '';
+    this.wasKeyboardSeen = false;
+    this.keyboardClosedTimer = null;
 
     this._cacheDomElements();
     this._bindEvents();
@@ -177,6 +234,101 @@ export class MobileRemoteController {
   }
 
   /**
+   * Size of the unzoomed picture inside the container.
+   * @private
+   * @param {DOMRect} rect
+   * @returns {{ left: number, top: number, width: number, height: number }}
+   */
+  _getPictureBox(rect) {
+    const { vw, vh } = this._getMediaDimensions(rect);
+    return calculateVideoRenderBox(rect.width, rect.height, vw, vh);
+  }
+
+  /**
+   * Where a position of the remote screen is on this one; outside the container while the zoomed picture hides it.
+   * @private
+   * @param {number} normX
+   * @param {number} normY
+   * @param {DOMRect} rect
+   * @returns {{ clientX: number, clientY: number, screenRelX: number, screenRelY: number }|null}
+   */
+  _getScreenPosition(normX, normY, rect) {
+    const { vw, vh } = this._getMediaDimensions(rect);
+    const zoomState = this.zoomController ? this.zoomController.getState() : { scale: 1.0, panX: 0, panY: 0 };
+    return getScreenCoordinatesFromNormalized(
+      normX,
+      normY,
+      rect,
+      vw,
+      vh,
+      zoomState.scale,
+      zoomState.panX,
+      zoomState.panY
+    );
+  }
+
+  /**
+   * Translate a touch into a position on the remote screen.
+   * @private
+   * @param {number} clientX
+   * @param {number} clientY
+   * @returns {{ x: number, y: number }|null}
+   */
+  _toHostCoords(clientX, clientY) {
+    const rect = this.containerElement.getBoundingClientRect();
+    const { vw, vh } = this._getMediaDimensions(rect);
+    const zoomState = this.zoomController ? this.zoomController.getState() : { scale: 1.0, panX: 0, panY: 0 };
+    return translateScreenCoordinates(
+      clientX,
+      clientY,
+      rect,
+      vw,
+      vh,
+      true,
+      zoomState.scale,
+      zoomState.panX,
+      zoomState.panY
+    );
+  }
+
+  /**
+   * After zooming, the remote cursor can be outside the visible part while its arrow is drawn at the border. A tap clicks
+   * where the arrow is, so the remote cursor is brought there first.
+   * @private
+   */
+  _syncCursorToView() {
+    if (!this.zoomController || this.zoomController.scale <= 1.001) {
+      return;
+    }
+    const rect = this.containerElement.getBoundingClientRect();
+    const position = this._getScreenPosition(this.normX, this.normY, rect);
+    if (!position) {
+      return;
+    }
+    const visibleX = Math.max(0, Math.min(rect.width - 4, position.screenRelX));
+    const visibleY = Math.max(0, Math.min(rect.height - 4, position.screenRelY));
+    if (Math.abs(visibleX - position.screenRelX) <= 4 && Math.abs(visibleY - position.screenRelY) <= 4) {
+      return;
+    }
+    const coords = this._toHostCoords(rect.left + visibleX, rect.top + visibleY);
+    if (coords) {
+      this._moveCursorTo(coords);
+    }
+  }
+
+  /**
+   * @private
+   * @param {{ x: number, y: number }} coords
+   */
+  _moveCursorTo(coords) {
+    this.pendingMoveCoords = null;
+    this.normX = coords.x;
+    this.normY = coords.y;
+    this.updateCursorOverlay(this.normX, this.normY);
+    this.sendControlInput({ type: 'mouse_move', x: coords.x, y: coords.y });
+  }
+
+  /**
    * Update the visual position of the adaptive cursor overlay.
    * @param {number} normX
    * @param {number} normY
@@ -194,23 +346,12 @@ export class MobileRemoteController {
       return;
     }
 
-    const { vw, vh } = this._getMediaDimensions(rect);
-
-    const zoomState = this.zoomController ? this.zoomController.getState() : { scale: 1.0, panX: 0, panY: 0 };
-    const screenPos = getScreenCoordinatesFromNormalized(
-      this.normX,
-      this.normY,
-      rect,
-      vw,
-      vh,
-      zoomState.scale,
-      zoomState.panX,
-      zoomState.panY
-    );
+    const screenPos = this._getScreenPosition(this.normX, this.normY, rect);
 
     if (screenPos) {
-      const clampedRelX = Math.max(0, Math.min(rect.width - 16, screenPos.screenRelX));
-      const clampedRelY = Math.max(0, Math.min(rect.height - 16, screenPos.screenRelY));
+      // Only the tip has to stay visible: on a phone 16 pixels are the width of a window button on the remote PC.
+      const clampedRelX = Math.max(0, Math.min(rect.width - 4, screenPos.screenRelX));
+      const clampedRelY = Math.max(0, Math.min(rect.height - 4, screenPos.screenRelY));
       this.cursorOverlay.style.display = 'block';
       this.cursorOverlay.style.transform = `translate(${clampedRelX.toFixed(2)}px, ${clampedRelY.toFixed(2)}px)`;
     }
@@ -246,14 +387,138 @@ export class MobileRemoteController {
    * Open native mobile keyboard by focusing hidden input.
    */
   openKeyboard() {
-    // The input is inside the bar and cannot take the focus while the bar is hidden.
     if (this.modifierBar) {
       this.modifierBar.style.display = 'flex';
     }
     document.body.classList.add('control-keyboard-open');
-    if (this.keyboardInput) {
-      this.keyboardInput.focus();
+    if (typeof window.matchMedia === 'function' && window.matchMedia('(any-pointer: coarse)').matches) {
+      this._startTypingLayout();
     }
+    if (this.keyboardInput) {
+      this._resetTypedText();
+      // The browser scrolls a focused field into view above the keyboard, and the picture out of view with it.
+      this.keyboardInput.focus({ preventScroll: true });
+    }
+  }
+
+  /**
+   * While the phone keyboard is open, the picture fills the part of the screen above it, with the key bar below.
+   * @private
+   */
+  _startTypingLayout() {
+    if (this.isTyping || !this.containerElement) {
+      return;
+    }
+    const rect = this.containerElement.getBoundingClientRect();
+    this.pictureWidth = this._getPictureBox(rect).width * (this.zoomController ? this.zoomController.scale : 1.0);
+    this.isTyping = true;
+    this.typingSize = '';
+    this.wasKeyboardSeen = false;
+    this.closeAllSheets();
+    document.body.classList.add('control-typing');
+    this._updateTypingLayout();
+  }
+
+  /**
+   * @private
+   */
+  _stopTypingLayout() {
+    if (!this.isTyping) {
+      return;
+    }
+    this.isTyping = false;
+    clearTimeout(this.keyboardClosedTimer);
+    this.keyboardClosedTimer = null;
+    document.body.classList.remove('control-typing');
+    this._fitPicture();
+  }
+
+  /**
+   * Follow the visible part of the page: the keyboard opens, closes or changes its height, or the browser scrolls.
+   * @private
+   */
+  _updateTypingLayout() {
+    if (!this.isTyping) {
+      return;
+    }
+    const viewport = window.visualViewport;
+    const visible = viewport
+      ? { left: viewport.offsetLeft, top: viewport.offsetTop, width: viewport.width, height: viewport.height }
+      : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+    const barHeight = this.modifierBar ? this.modifierBar.offsetHeight : 0;
+    const style = document.documentElement.style;
+    style.setProperty('--typing-left', `${visible.left}px`);
+    style.setProperty('--typing-top', `${visible.top}px`);
+    style.setProperty('--typing-width', `${visible.width}px`);
+    style.setProperty('--typing-height', `${visible.height}px`);
+    style.setProperty('--typing-bar-height', `${barHeight}px`);
+    const size = `${visible.width}x${visible.height - barHeight}`;
+    if (size !== this.typingSize) { // when only the page moved, the user's own view of the picture stays
+      this.typingSize = size;
+      this._fitPicture();
+    }
+    if (viewport) {
+      this._watchKeyboardClosing(viewport);
+    }
+  }
+
+  /**
+   * The keyboard can also be closed with the phone's own button, which leaves the focus in the hidden input. Without this
+   * the key bar would stay, and the keyboard button could not open the keyboard again.
+   * @private
+   * @param {VisualViewport} viewport
+   */
+  _watchKeyboardClosing(viewport) {
+    const pageHeight = Math.max(window.innerHeight, document.documentElement.clientHeight);
+    const isKeyboardOpen = pageHeight - viewport.height * viewport.scale > MinKeyboardHeightPx;
+    if (isKeyboardOpen) {
+      this.wasKeyboardSeen = true;
+      clearTimeout(this.keyboardClosedTimer);
+      this.keyboardClosedTimer = null;
+    } else if (this.wasKeyboardSeen && this.keyboardClosedTimer === null) {
+      this.keyboardClosedTimer = setTimeout(() => this.dismissKeyboard(), KeyboardClosedDelayMs);
+    }
+  }
+
+  /**
+   * Keep the picture as large as it was when the area around it changes, and the remote cursor visible: that is where the
+   * user clicked before typing.
+   * @private
+   */
+  _fitPicture() {
+    const rect = this.containerElement.getBoundingClientRect();
+    const box = this._getPictureBox(rect);
+    if (this.zoomController && box.width > 0) {
+      this.isFittingPicture = true;
+      const scale = this.pictureWidth / box.width;
+      this.zoomController.setZoom(scale < 1.1 ? 1.0 : scale);
+      this._panToCursor(rect, box);
+      this.isFittingPicture = false;
+    }
+    this.updateCursorOverlay(this.normX, this.normY);
+  }
+
+  /**
+   * @private
+   * @param {DOMRect} rect
+   * @param {{ width: number, height: number }} box
+   */
+  _panToCursor(rect, box) {
+    const { scale, panX, panY } = this.zoomController.getState();
+    const position = this._getScreenPosition(this.normX, this.normY, rect);
+    if (scale <= 1.001 || !position) {
+      return;
+    }
+    const pan = (current, cursor, containerSize, pictureSize) => {
+      const limit = Math.max(0, (pictureSize * scale - containerSize) / 2);
+      const isVisible = cursor >= CursorViewMarginPx && cursor <= containerSize - CursorViewMarginPx;
+      const wanted = isVisible ? current : current + containerSize / 2 - cursor;
+      return Math.max(-limit, Math.min(limit, wanted)) - current;
+    };
+    this.zoomController.panBy(
+      pan(panX, position.screenRelX, rect.width, box.width),
+      pan(panY, position.screenRelY, rect.height, box.height)
+    );
   }
 
   /**
@@ -261,6 +526,7 @@ export class MobileRemoteController {
    */
   dismissKeyboard() {
     this.releaseHeldModifiers();
+    this._stopTypingLayout();
     if (this.keyboardInput) {
       this.keyboardInput.blur();
     }
@@ -277,13 +543,57 @@ export class MobileRemoteController {
    * @param {string} text
    */
   _sendTypedText(text) {
-    const isShortcut = this.heldModifiers.has('ControlLeft') || this.heldModifiers.has('AltLeft') || this.heldModifiers.has('MetaLeft');
+    const isShortcut = this._isShortcutHeld();
     if (isShortcut && /^[a-z]$/i.test(text)) {
       this.sendControlInput({ type: 'key_tap', code: `Key${text.toUpperCase()}` });
     } else if (isShortcut && /^[0-9]$/.test(text)) {
       this.sendControlInput({ type: 'key_tap', code: `Digit${text}` });
     } else {
-      this.sendControlInput({ type: 'text', text });
+      const characters = Array.from(this.heldModifiers.has('ShiftLeft') ? text.toUpperCase() : text);
+      for (let i = 0; i < characters.length; i += MaxTextEventLength) {
+        this.sendControlInput({ type: 'text', text: characters.slice(i, i + MaxTextEventLength).join('') });
+      }
+    }
+  }
+
+  /**
+   * @private
+   * @returns {boolean}
+   */
+  _isShortcutHeld() {
+    return this.heldModifiers.has('ControlLeft') || this.heldModifiers.has('AltLeft') || this.heldModifiers.has('MetaLeft');
+  }
+
+  /**
+   * Forget the typed text: from here on the keyboard must not correct words that were typed before, because the text
+   * cursor of the remote PC may be somewhere else.
+   * @private
+   */
+  _resetTypedText() {
+    this.typedValue = TypingPad;
+    if (this.keyboardInput && this.keyboardInput.value !== TypingPad) {
+      this.keyboardInput.value = TypingPad;
+    }
+  }
+
+  /**
+   * Send the difference between the hidden input and what was sent before.
+   * @private
+   * @param {boolean} isComposing the keyboard still works on the current word
+   */
+  _forwardTypedText(isComposing) {
+    const value = this.keyboardInput.value;
+    const { backspaces, text } = diffTypedText(this.typedValue, value);
+    this.typedValue = value;
+    for (let i = 0; i < backspaces; i++) {
+      this.sendControlInput({ type: 'key_tap', code: 'Backspace' });
+    }
+    if (text) {
+      this._sendTypedText(text);
+    }
+    const isUsedUp = value.length > MaxTypingBufferLength || !value.startsWith(TypingPad.slice(0, MinTypingPadLength));
+    if (this._isShortcutHeld() || (isUsedUp && !isComposing)) {
+      this._resetTypedText();
     }
   }
 
@@ -293,6 +603,7 @@ export class MobileRemoteController {
    * @param {HTMLElement} btnElement
    */
   toggleModifier(domCode, btnElement) {
+    this._resetTypedText();
     if (this.heldModifiers.has(domCode)) {
       this.heldModifiers.delete(domCode);
       if (btnElement) {
@@ -399,10 +710,16 @@ export class MobileRemoteController {
     this._bindTouchGestures();
 
     window.addEventListener('resize', () => {
+      this._updateTypingLayout();
       if (this.isControlActive()) {
         this.updateCursorOverlay(this.normX, this.normY);
       }
     });
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', () => this._updateTypingLayout());
+      window.visualViewport.addEventListener('scroll', () => this._updateTypingLayout());
+    }
 
     if (this.videoElement) {
       this.videoElement.addEventListener('loadedmetadata', () => {
@@ -451,6 +768,10 @@ export class MobileRemoteController {
     if (this.zoomController) {
       this.zoomController.onZoomChange = (state) => {
         this._updateZoomIndicator();
+        if (this.isTyping && !this.isFittingPicture) {
+          const rect = this.containerElement.getBoundingClientRect();
+          this.pictureWidth = state.scale <= 1.001 ? 0 : this._getPictureBox(rect).width * state.scale;
+        }
         if (this.isControlActive()) {
           this.updateCursorOverlay(this.normX, this.normY);
         }
@@ -547,14 +868,14 @@ export class MobileRemoteController {
       this.btnModeTouch.addEventListener('click', () => this.setMode('touch'));
     }
 
-    if (this.modifierBar) {
-      // A tap on Ctrl, Alt or Win must not take the focus from the hidden input: that closes the phone keyboard.
-      this.modifierBar.addEventListener('mousedown', (e) => {
-        if (e.target.closest('button')) {
-          e.preventDefault();
-        }
-      });
-    }
+    // A tap on the key bar, a sheet or the zoom buttons must not take the focus from the hidden input: that closes the
+    // phone keyboard.
+    document.addEventListener('mousedown', (e) => {
+      const isKeyboardOpen = document.body.classList.contains('control-keyboard-open');
+      if (isKeyboardOpen && e.target.closest('#mobileModifierBar, .control-bottom-sheet, .floating-zoom-controls, .app-toast-container') && !e.target.closest('input')) {
+        e.preventDefault();
+      }
+    });
 
     // Modifier buttons in auxiliary bar
     if (this.btnModShift) {
@@ -606,6 +927,7 @@ export class MobileRemoteController {
       btn.addEventListener('click', () => {
         const code = btn.getAttribute('data-special-key');
         if (code && this.isControlActive()) {
+          this._resetTypedText();
           this.sendControlInput({ type: 'key_tap', code });
         }
       });
@@ -637,48 +959,54 @@ export class MobileRemoteController {
       return;
     }
 
-    let beforeInputHandled = false;
+    let isComposing = false;
+    this._resetTypedText();
 
-    this.keyboardInput.addEventListener('beforeinput', (e) => {
-      if (!this.isControlActive()) {
-        return;
-      }
-      if (e.data) {
-        beforeInputHandled = true;
-        this._sendTypedText(e.data);
-      }
+    this.keyboardInput.addEventListener('compositionstart', () => {
+      isComposing = true;
+    });
+    this.keyboardInput.addEventListener('compositionend', () => {
+      isComposing = false;
     });
 
     this.keyboardInput.addEventListener('keydown', (e) => {
-      if (!this.isControlActive()) {
+      // Key code 229: the keyboard app handles the key itself and the result arrives as an input event.
+      if (!this.isControlActive() || e.keyCode === 229 || !ForwardedKeys.has(e.key)) {
         return;
       }
-      if (e.key === 'Backspace') {
-        e.preventDefault();
-        this.sendControlInput({ type: 'key_tap', code: 'Backspace' });
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        this.sendControlInput({ type: 'key_tap', code: 'Enter' });
-      } else if (e.key === 'Tab') {
-        e.preventDefault();
-        this.sendControlInput({ type: 'key_tap', code: 'Tab' });
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        this.sendControlInput({ type: 'key_tap', code: 'Escape' });
+      e.preventDefault();
+      this.sendControlInput({ type: 'key_tap', code: e.key });
+      const typed = Array.from(this.keyboardInput.value.slice(TypingPad.length));
+      if (e.key === 'Backspace' && typed.length > 0) {
+        this.typedValue = TypingPad + typed.slice(0, -1).join('');
+        this.keyboardInput.value = this.typedValue;
+      } else {
+        this._resetTypedText();
       }
     });
 
     this.keyboardInput.addEventListener('input', (e) => {
       if (!this.isControlActive()) {
-        this.keyboardInput.value = '';
+        this._resetTypedText();
         return;
       }
-      if (!beforeInputHandled && (e.data || this.keyboardInput.value)) {
-        this._sendTypedText(e.data || this.keyboardInput.value);
+      this._forwardTypedText(Boolean(e.isComposing) || isComposing);
+    });
+
+    this.keyboardInput.addEventListener('blur', () => {
+      isComposing = false;
+      if (this.isTyping) {
+        this.dismissKeyboard(); // "Done" above the iPhone keyboard, or a tap on something else
       }
-      beforeInputHandled = false;
-      // Clear buffer so input stays ready for next character
-      this.keyboardInput.value = '';
+    });
+
+    // Text is only added at the end. Some keyboards can move the text cursor (long press on the space bar).
+    document.addEventListener('selectionchange', () => {
+      const input = this.keyboardInput;
+      const end = input.value.length;
+      if (document.activeElement === input && !isComposing && input.selectionStart === input.selectionEnd && input.selectionEnd !== end) {
+        input.setSelectionRange(end, end);
+      }
     });
   }
 
@@ -702,6 +1030,7 @@ export class MobileRemoteController {
       return false;
     }
     this.isDoubleTapDragging = false;
+    this._flushMouseMove();
     this.sendControlInput({ type: 'mouse_up', button: 'left' });
     return true;
   }
@@ -755,11 +1084,19 @@ export class MobileRemoteController {
         this.lastTouchX = touch.clientX;
         this.lastTouchY = touch.clientY;
         this.isLongPressed = false;
+        const isNearLastTap = Math.hypot(touch.clientX - this.lastTapX, touch.clientY - this.lastTapY) <= SameTapDistancePx;
+        this.hasMoved = false;
+        this._resetTypedText(); // the tap may put the text cursor of the remote PC somewhere else
+        if (this.mode === 'mouse') {
+          this._syncCursorToView();
+        }
 
         // Check for double-tap-and-drag
         const now = Date.now();
-        if (now - this.lastTapTime < 320) {
+        if (now - this.lastTapTime < 320 && (this.mode === 'mouse' || isNearLastTap)) {
+          // In touch mode the cursor stays where the first tap put it: Windows wants both clicks of a double click there.
           this.isDoubleTapDragging = true;
+          this._flushMouseMove();
           this.sendControlInput({ type: 'mouse_down', button: 'left' });
         }
 
@@ -770,6 +1107,7 @@ export class MobileRemoteController {
             if (this.mode === 'touch') {
               this._handleTouchModeClick(touch.clientX, touch.clientY, 'right');
             } else {
+              this._flushMouseMove();
               this.sendControlInput({ type: 'mouse_click', button: 'right' });
             }
             if (typeof navigator.vibrate === 'function') {
@@ -810,6 +1148,12 @@ export class MobileRemoteController {
           return;
         }
 
+        // A finger is never quite still: a tap must not move the cursor off the button it is about to click.
+        if (!this.hasMoved && distMoved <= TapSlopPx) {
+          return;
+        }
+        this.hasMoved = true;
+
         const deltaX = touch.clientX - this.lastTouchX;
         const deltaY = touch.clientY - this.lastTouchY;
         this.lastTouchX = touch.clientX;
@@ -819,27 +1163,17 @@ export class MobileRemoteController {
           // Touchpad relative pointer movement
           const rect = this.containerElement.getBoundingClientRect();
           const scale = (this.zoomController && this.zoomController.scale > 0) ? this.zoomController.scale : 1.0;
-          const adjustedSens = (this.sensitivity / (rect.width * scale));
+          // Per axis of the picture, not of the area around it: the cursor moves as far up as it does sideways.
+          const box = this._getPictureBox(rect);
 
-          this.normX = Math.max(0, Math.min(1, this.normX + deltaX * adjustedSens));
-          this.normY = Math.max(0, Math.min(1, this.normY + deltaY * adjustedSens));
+          this.normX = Math.max(0, Math.min(1, this.normX + deltaX * this.sensitivity / (box.width * scale)));
+          this.normY = Math.max(0, Math.min(1, this.normY + deltaY * this.sensitivity / (box.height * scale)));
 
           // Edge auto-pan when zoomed in: if the arrow reaches the visible container edge,
           // but the remote screen edge has not been reached yet (normX/normY still has room),
           // drag the zoomed-in view in that direction.
           if (this.zoomController && scale > 1.01) {
-            const { vw, vh } = this._getMediaDimensions(rect);
-            const zoomState = this.zoomController.getState();
-            const screenPos = getScreenCoordinatesFromNormalized(
-              this.normX,
-              this.normY,
-              rect,
-              vw,
-              vh,
-              zoomState.scale,
-              zoomState.panX,
-              zoomState.panY
-            );
+            const screenPos = this._getScreenPosition(this.normX, this.normY, rect);
 
             if (screenPos) {
               const edgeMargin = 28;
@@ -872,6 +1206,15 @@ export class MobileRemoteController {
 
           this.updateCursorOverlay(this.normX, this.normY);
           this._throttledMouseMove(this.normX, this.normY);
+        } else if (this.isDoubleTapDragging) {
+          // Touch mode, second tap held: the button is down and the cursor follows the finger
+          const coords = this._toHostCoords(touch.clientX, touch.clientY);
+          if (coords) {
+            this.updateCursorOverlay(coords.x, coords.y);
+            this._throttledMouseMove(coords.x, coords.y);
+          }
+        } else if (this.zoomController) {
+          this.zoomController.panBy(deltaX, deltaY);
         }
       } else if (e.touches.length === 2) {
         // Disambiguate with ZoomController: if clearly pinching, ZoomController handles zoom
@@ -884,7 +1227,8 @@ export class MobileRemoteController {
         const deltaScrollY = midY - this.lastTwoFingerY;
         this.lastTwoFingerY = midY;
 
-        const isScrollMode = (this.zoomController && this.zoomController.twoFingerMode === 'scroll') || this.isTwoFingerScrolling;
+        // Until ZoomController knows that this is no pinch, nothing is scrolled on the remote PC
+        const isScrollMode = this.zoomController ? this.zoomController.twoFingerMode === 'scroll' : this.isTwoFingerScrolling;
         if (isScrollMode && Math.abs(deltaScrollY) > 2) {
           this.sendControlInput({
             type: 'mouse_wheel',
@@ -910,6 +1254,11 @@ export class MobileRemoteController {
       this._clearLongPressTimer();
 
       const isLastFinger = !e.touches || e.touches.length === 0;
+      if (!isLastFinger) {
+        // The finger that stays goes on from where it is, otherwise the cursor would jump
+        this.lastTouchX = e.touches[0].clientX;
+        this.lastTouchY = e.touches[0].clientY;
+      }
 
       if (this.zoomController && this.zoomController.ignoreNextClick) {
         this._endTapDrag();
@@ -931,6 +1280,9 @@ export class MobileRemoteController {
 
         if (elapsed < 320 && dist < 12) {
           this.lastTapTime = Date.now();
+          this.lastTapX = touch.clientX;
+          this.lastTapY = touch.clientY;
+          this._flushMouseMove();
           if (this.mode === 'mouse') {
             // Touchpad tap -> Left Click AT CURRENT CURSOR POSITION (do not jump)
             this.sendControlInput({ type: 'mouse_click', button: 'left' });
@@ -956,28 +1308,27 @@ export class MobileRemoteController {
    * @private
    */
   _handleTouchModeClick(clientX, clientY, button = 'left') {
-    const rect = this.containerElement.getBoundingClientRect();
-    const { vw, vh } = this._getMediaDimensions(rect);
-    const zoomState = this.zoomController ? this.zoomController.getState() : { scale: 1.0, panX: 0, panY: 0 };
+    const coords = this._toHostCoords(clientX, clientY);
+    if (!coords) {
+      return;
+    }
+    const position = this._getScreenPosition(coords.x, coords.y, this.containerElement.getBoundingClientRect());
+    if (position && Math.hypot(position.clientX - clientX, position.clientY - clientY) > SameTapDistancePx) {
+      return; // a tap on the black area beside the picture is not a click on the edge of the remote screen
+    }
+    this._moveCursorTo(coords);
+    this.sendControlInput({ type: 'mouse_click', button });
+  }
 
-    const coords = translateScreenCoordinates(
-      clientX,
-      clientY,
-      rect,
-      vw,
-      vh,
-      true,
-      zoomState.scale,
-      zoomState.panX,
-      zoomState.panY
-    );
-
-    if (coords) {
-      this.normX = coords.x;
-      this.normY = coords.y;
-      this.updateCursorOverlay(this.normX, this.normY);
-      this.sendControlInput({ type: 'mouse_move', x: coords.x, y: coords.y });
-      this.sendControlInput({ type: 'mouse_click', button });
+  /**
+   * Send the latest movement now, so that a click or the end of a drag is not ahead of it.
+   * @private
+   */
+  _flushMouseMove() {
+    const move = this.pendingMoveCoords;
+    this.pendingMoveCoords = null;
+    if (move) {
+      this.sendControlInput({ type: 'mouse_move', x: move.x, y: move.y });
     }
   }
 
@@ -993,14 +1344,7 @@ export class MobileRemoteController {
         : (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (cb) => setTimeout(cb, 16));
 
       this.moveThrottleTimer = raf(() => {
-        if (this.pendingMoveCoords) {
-          this.sendControlInput({
-            type: 'mouse_move',
-            x: this.pendingMoveCoords.x,
-            y: this.pendingMoveCoords.y
-          });
-          this.pendingMoveCoords = null;
-        }
+        this._flushMouseMove();
         this.moveThrottleTimer = null;
       });
     }

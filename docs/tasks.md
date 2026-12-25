@@ -718,6 +718,12 @@ Decision: **ADR-025**.
 - [x] `tests/release-downloads.test.js` (11 tests); existing download tests pin `DOWNLOADS_FROM_GITHUB=false`. Live check against GitHub: both routes answer 302 to the 1.0.46 assets and the followed download is 200.
 - [ ] Browser check of the viewer "Download Driver" link (hidden iframe following the redirect) in real Chrome.
 
+### P4.32 — Typing and Touch on Phones (ADR-060)
+- [x] Picture and key bar stay above the phone keyboard, upright, sideways and in fullscreen.
+- [x] Word suggestions, corrections and Backspace arrive correctly (`tests/mobile-control-ui.test.js`).
+- [x] Touch audit: tap accuracy, cursor speed, double tap, pinch, two-finger scroll, Touch mode drag.
+- [ ] Check on a real Android phone (Chrome with Gboard) and a real iPhone (Safari).
+
 ### P4.31 — Remote Control and RDP Audit (ADR-059)
 - [x] Hand-over page -> background service -> page without losing viewers, control or PIN; checked with the real helper and Chrome (`tests/remote-control-flow.test.js` covers the server and page part).
 - [x] 34 verified findings in helper, service, server and pages (input, stuck keys, permissions, reconnects); the open parts are listed below.

@@ -374,7 +374,8 @@ export function showToast(message, type = 'info', durationMs = 2600) {
   }
   // Only the fullscreen element and its children are painted in fullscreen; a <video> does not paint children.
   const fullscreenElement = document.fullscreenElement;
-  const host = fullscreenElement && fullscreenElement.tagName !== 'VIDEO' ? fullscreenElement : document.body;
+  const isPaintable = fullscreenElement && fullscreenElement !== document.documentElement && fullscreenElement.tagName !== 'VIDEO';
+  const host = isPaintable ? fullscreenElement : document.body;
   if (container.parentNode !== host) {
     host.appendChild(container);
   }
@@ -783,6 +784,45 @@ function setPageBehindModalInert(isInert, overlay) {
   }
 }
 
+let stopFollowingKeyboard = null;
+
+/**
+ * An open phone keyboard covers the lower part of a dialog, and with it the button that confirms. While it is open the
+ * dialog uses only the visible part of the page.
+ * @param {HTMLElement} overlay
+ */
+function keepModalAboveKeyboard(overlay) {
+  const viewport = window.visualViewport;
+  if (stopFollowingKeyboard || !viewport) {
+    return;
+  }
+  const clear = () => {
+    overlay.style.top = '';
+    overlay.style.bottom = '';
+    overlay.style.height = '';
+  };
+  const follow = () => {
+    const pageHeight = Math.max(window.innerHeight, document.documentElement.clientHeight);
+    if (pageHeight - viewport.height * viewport.scale <= 120) { // the address bar of the browser, not a keyboard
+      clear();
+      return;
+    }
+    overlay.style.top = `${viewport.offsetTop}px`;
+    overlay.style.bottom = 'auto';
+    overlay.style.height = `${viewport.height}px`;
+    if (overlay.contains(document.activeElement)) {
+      document.activeElement.scrollIntoView({ block: 'nearest' });
+    }
+  };
+  viewport.addEventListener('resize', follow);
+  viewport.addEventListener('scroll', follow);
+  stopFollowingKeyboard = () => {
+    viewport.removeEventListener('resize', follow);
+    viewport.removeEventListener('scroll', follow);
+    clear();
+  };
+}
+
 /**
  * Show a .modal-overlay. Keyboard focus moves into it and cannot reach the page behind until closeModal().
  * @param {HTMLElement} overlay
@@ -797,6 +837,7 @@ export function openModal(overlay, firstField = null) {
   }
   overlay.style.display = 'flex';
   setPageBehindModalInert(true, overlay);
+  keepModalAboveKeyboard(overlay);
   if (firstField) {
     firstField.focus();
   }
@@ -813,6 +854,10 @@ export function closeModal(overlay, { restoreFocus = true } = {}) {
   }
   overlay.style.display = 'none';
   setPageBehindModalInert(false, overlay);
+  if (stopFollowingKeyboard) {
+    stopFollowingKeyboard();
+    stopFollowingKeyboard = null;
+  }
   if (restoreFocus && modalOpener && modalOpener.isConnected && typeof modalOpener.focus === 'function') {
     modalOpener.focus();
   }

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { MobileRemoteController } from '../src/public/js/mobile-control.js';
+import { MobileRemoteController, diffTypedText } from '../src/public/js/mobile-control.js';
 import { ZoomController } from '../src/public/js/zoom-controller.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -311,11 +311,11 @@ describe('Mobile Remote Control UI and Interaction Engine Verification', () => {
 
     // Input text "Hello"
     dispatchedEvents.length = 0;
-    keyboardInput.value = 'Hello';
+    const emptyValue = keyboardInput.value;
+    keyboardInput.value = emptyValue + 'Hello';
     keyboardInput.dispatchEvent(new dom.window.Event('input'));
     assert.strictEqual(dispatchedEvents.length, 1);
     assert.deepStrictEqual(dispatchedEvents[0], { type: 'text', text: 'Hello' });
-    assert.strictEqual(keyboardInput.value, '');
 
     // Press Backspace in keyboard input
     dispatchedEvents.length = 0;
@@ -334,6 +334,203 @@ describe('Mobile Remote Control UI and Interaction Engine Verification', () => {
     // Dismiss keyboard
     mobileCtrl.dismissKeyboard();
     assert.strictEqual(modifierBar.style.display, 'none');
+  });
+
+  /**
+   * A phone with an open page: `setKeyboardHeight` covers the lower part of it like the keyboard does.
+   */
+  function openPhone({ containerRect = () => ({ left: 10, top: 50, width: 370, height: 208 }), withZoom = true } = {}) {
+    const dom = new JSDOM(viewerHtmlContent, { url: 'http://localhost/', pretendToBeVisual: true });
+    const window = dom.window;
+    const doc = window.document;
+    global.window = window;
+    global.document = doc;
+    window.innerHeight = 844;
+    window.innerWidth = 390;
+    window.matchMedia = (query) => ({ matches: query.includes('coarse') });
+    const viewport = new window.EventTarget();
+    Object.assign(viewport, { width: 390, height: 844, offsetLeft: 0, offsetTop: 0, scale: 1 });
+    window.visualViewport = viewport;
+
+    const events = [];
+    const wrapper = doc.getElementById('videoWrapper');
+    const video = doc.getElementById('remoteVideo');
+    const isTyping = () => doc.body.classList.contains('control-typing');
+    wrapper.getBoundingClientRect = () => {
+      return isTyping() ? { left: 0, top: viewport.offsetTop, width: viewport.width, height: viewport.height - 48 } : containerRect();
+    };
+    Object.defineProperty(video, 'videoWidth', { value: 1920 });
+    Object.defineProperty(video, 'videoHeight', { value: 1080 });
+    const zoom = withZoom ? new ZoomController({ containerElement: wrapper, targetElements: [video], isControlActive: () => true }) : null;
+    const controller = new MobileRemoteController({
+      containerElement: wrapper,
+      videoElement: video,
+      zoomController: zoom,
+      sendControlInput: (event) => events.push(event),
+      isControlActive: () => true,
+      releaseControl: () => {}
+    });
+    const input = doc.getElementById('mobileKeyboardInput');
+    const setKeyboardHeight = (height) => {
+      viewport.height = window.innerHeight - height;
+      viewport.dispatchEvent(new window.Event('resize'));
+    };
+    const type = (value, options = {}) => {
+      input.value = value;
+      input.dispatchEvent(new window.InputEvent('input', options));
+    };
+    const touch = (name, points, changed = points) => {
+      const event = new window.Event(name, { bubbles: true, cancelable: true });
+      event.touches = points.map(([clientX, clientY]) => ({ clientX, clientY }));
+      event.changedTouches = changed.map(([clientX, clientY]) => ({ clientX, clientY }));
+      wrapper.dispatchEvent(event);
+    };
+    return { window, doc, viewport, wrapper, events, zoom, controller, input, isTyping, setKeyboardHeight, type, touch };
+  }
+
+  test('typed text is the difference between two states of the hidden input', () => {
+    const pad = '\u200B'.repeat(5);
+    assert.deepStrictEqual(diffTypedText(pad, pad + 'h'), { backspaces: 0, text: 'h' });
+    assert.deepStrictEqual(diffTypedText(pad + 'he', pad + 'hello'), { backspaces: 0, text: 'llo' });
+    assert.deepStrictEqual(diffTypedText(pad + 'teh', pad + 'the '), { backspaces: 2, text: 'he ' });
+    assert.deepStrictEqual(diffTypedText(pad + 'hi 😀', pad + 'hi '), { backspaces: 1, text: '' }, 'an emoji is one character');
+    assert.deepStrictEqual(diffTypedText(pad, pad.slice(1)), { backspaces: 1, text: '' });
+    assert.deepStrictEqual(diffTypedText(pad, ''), { backspaces: 1, text: '' }, 'never more than the user asked for');
+    assert.deepStrictEqual(diffTypedText(pad, pad), { backspaces: 0, text: '' });
+  });
+
+  test('word suggestions are not typed twice and Backspace works in an empty field', () => {
+    const phone = openPhone();
+    phone.controller.openKeyboard();
+    const start = phone.input.value;
+    assert.ok(start.length > 0, 'a phone keyboard reports no Backspace for an empty field');
+    for (const word of ['h', 'he', 'hel']) {
+      phone.type(start + word, { isComposing: true, data: word });
+    }
+    phone.type(start + 'hello ', { data: 'hello ' });
+    assert.strictEqual(phone.events.map((event) => event.text).join(''), 'hello ');
+
+    phone.events.length = 0;
+    phone.touch('touchstart', [[100, 100]]); // the remote text cursor may be elsewhere now, so nothing old is corrected
+    phone.touch('touchend', [], [[100, 100]]);
+    assert.strictEqual(phone.input.value, start);
+    phone.events.length = 0;
+    phone.type(start.slice(1), { inputType: 'deleteContentBackward' });
+    assert.deepStrictEqual(phone.events, [{ type: 'key_tap', code: 'Backspace' }]);
+  });
+
+  test('keys handled by the keyboard app itself are not sent a second time', () => {
+    const phone = openPhone();
+    phone.controller.openKeyboard();
+    phone.input.dispatchEvent(new phone.window.KeyboardEvent('keydown', { key: 'Backspace', keyCode: 229 }));
+    phone.input.dispatchEvent(new phone.window.KeyboardEvent('keydown', { key: 'Unidentified', keyCode: 229 }));
+    assert.deepStrictEqual(phone.events, []);
+    phone.input.dispatchEvent(new phone.window.KeyboardEvent('keydown', { key: 'ArrowLeft', keyCode: 37 }));
+    assert.deepStrictEqual(phone.events, [{ type: 'key_tap', code: 'ArrowLeft' }]);
+  });
+
+  test('a long pasted text is split, because the server refuses more than 1000 characters at once', () => {
+    const phone = openPhone();
+    phone.controller.openKeyboard();
+    const text = 'abcdefghij'.repeat(120);
+    phone.type(phone.input.value + text);
+    assert.ok(phone.events.every((event) => event.text.length <= 1000));
+    assert.strictEqual(phone.events.map((event) => event.text).join(''), text);
+  });
+
+  test('the picture stays above the phone keyboard and the layout ends together with the keyboard', async () => {
+    const phone = openPhone();
+    const { wrapper, input, doc } = phone;
+    assert.ok(wrapper.contains(input), 'the focused field is inside the picture, so the browser does not scroll away from it');
+    let focusOptions = null;
+    const focus = input.focus.bind(input);
+    input.focus = (options) => {
+      focusOptions = options;
+      focus();
+    };
+    phone.controller.openKeyboard();
+    assert.deepStrictEqual(focusOptions, { preventScroll: true });
+    phone.setKeyboardHeight(300);
+    const style = doc.documentElement.style;
+    assert.strictEqual(style.getPropertyValue('--typing-height'), '544px');
+    phone.viewport.offsetTop = 40;
+    phone.viewport.dispatchEvent(new phone.window.Event('scroll'));
+    assert.strictEqual(style.getPropertyValue('--typing-top'), '40px');
+
+    phone.setKeyboardHeight(0); // closed with the button of the phone
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.strictEqual(phone.isTyping(), false);
+    assert.strictEqual(doc.getElementById('mobileModifierBar').style.display, 'none');
+    assert.notStrictEqual(doc.activeElement, input, 'the next tap on the keyboard button can open the keyboard again');
+  });
+
+  test('the picture keeps its size and shows the remote cursor while the keyboard is open', () => {
+    const phone = openPhone();
+    phone.zoom.setZoom(3.0);
+    phone.controller.normX = 0.9;
+    phone.controller.normY = 0.9;
+    const pictureWidth = 370 * 3;
+    phone.controller.openKeyboard();
+    phone.setKeyboardHeight(300);
+    assert.ok(Math.abs(phone.zoom.scale * 390 - pictureWidth) < 1);
+    const position = phone.controller._getScreenPosition(0.9, 0.9, phone.wrapper.getBoundingClientRect());
+    assert.ok(position.screenRelX > 0 && position.screenRelX < 390 && position.screenRelY > 0 && position.screenRelY < 496);
+    phone.controller.dismissKeyboard();
+    assert.ok(Math.abs(phone.zoom.scale - 3.0) < 0.01);
+  });
+
+  test('a trembling finger does not move the cursor before the click, and both directions are equally fast', () => {
+    const phone = openPhone();
+    phone.touch('touchstart', [[100, 100]]);
+    phone.touch('touchmove', [[103, 102]]);
+    phone.touch('touchend', [], [[103, 102]]);
+    assert.deepStrictEqual(phone.events, [{ type: 'mouse_click', button: 'left' }]);
+
+    phone.controller.lastTapTime = 0;
+    phone.controller.normX = 0.5;
+    phone.controller.normY = 0.5;
+    phone.touch('touchstart', [[100, 100]]);
+    phone.touch('touchmove', [[130, 130]]);
+    const movedX = (phone.controller.normX - 0.5) * 1920;
+    const movedY = (phone.controller.normY - 0.5) * 1080;
+    assert.ok(Math.abs(movedX - movedY) < 3, `${movedX} px sideways, ${movedY} px down`);
+    phone.touch('touchend', [], [[130, 130]]);
+  });
+
+  test('a tap clicks where the arrow is drawn, also when zooming left the remote cursor outside', () => {
+    const phone = openPhone();
+    phone.controller.normX = 0.02;
+    phone.zoom.setZoom(3.0);
+    phone.touch('touchstart', [[100, 100]]);
+    phone.touch('touchend', [], [[100, 100]]);
+    assert.deepStrictEqual(phone.events.map((event) => event.type), ['mouse_move', 'mouse_click']);
+    assert.ok(phone.events[0].x > 0.3, 'the left border of the visible third');
+  });
+
+  test('touch mode: tap and hold drags, a drag moves the zoomed view, and the black area is not clickable', () => {
+    const phone = openPhone({ containerRect: () => ({ left: 0, top: 0, width: 390, height: 600 }) });
+    phone.controller.setMode('touch');
+    phone.touch('touchstart', [[195, 60]]); // the picture starts at 190
+    phone.touch('touchend', [], [[195, 60]]);
+    assert.deepStrictEqual(phone.events, []);
+
+    phone.controller.lastTapTime = 0;
+    phone.touch('touchstart', [[195, 300]]);
+    phone.touch('touchend', [], [[195, 300]]);
+    phone.touch('touchstart', [[196, 300]]);
+    phone.touch('touchmove', [[260, 300]]);
+    phone.touch('touchend', [], [[260, 300]]);
+    assert.deepStrictEqual(phone.events.map((event) => event.type), ['mouse_move', 'mouse_click', 'mouse_down', 'mouse_move', 'mouse_up']);
+    assert.ok(phone.events[3].x > 0.6);
+
+    phone.controller.lastTapTime = 0;
+    phone.events.length = 0;
+    phone.zoom.setZoom(2.0);
+    phone.touch('touchstart', [[195, 300]]);
+    phone.touch('touchmove', [[225, 300]]);
+    phone.touch('touchend', [], [[225, 300]]);
+    assert.deepStrictEqual(phone.events, []);
+    assert.strictEqual(phone.zoom.panX, 30);
   });
 
   test('Touch gestures handle single tap in mouse mode, two-finger scroll, and direct touch clicks', async () => {
