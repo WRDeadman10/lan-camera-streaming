@@ -162,18 +162,54 @@ export function setupSignaling(httpServer, config, logger) {
     clipboardAbandonedTransfers.delete(socketId);
   }
 
-  // Tell the room's sender when MJPEG consumers appear or disappear so it uploads frames only on demand
+  const isVcamBridged = (roomId) => Boolean(config.hasLocalVcamBridge && config.hasLocalVcamBridge(roomId));
+  const senderMjpegDemand = new Map(); // roomId -> { senderId, active } last told to the sender
+  const bridgedRooms = new Set();
+  let bridgeWatch = null;
+
+  // Tells the room's sender to upload MJPEG frames only while somebody reads them and no viewer page already sends its
+  // WebRTC picture for the virtual camera. Both at once would mix two videos and waste the phone's uplink.
+  function syncMjpegDemand(roomId) {
+    const room = roomManager.getRoom(roomId);
+    if (!room || !room.senderSocketId) {
+      senderMjpegDemand.delete(roomId);
+      return;
+    }
+    const active = config.mjpegStreamer.hasDemand(roomId) && !isVcamBridged(roomId);
+    const told = senderMjpegDemand.get(roomId);
+    const isSameSender = Boolean(told && told.senderId === room.senderSocketId);
+    if (active === Boolean(isSameSender && told.active)) {
+      return;
+    }
+    if (told && told.active && !isSameSender) {
+      io.to(told.senderId).emit('mjpeg:demand', { active: false }); // a studio camera that is no longer the live one
+    }
+    senderMjpegDemand.set(roomId, { senderId: room.senderSocketId, active });
+    io.to(room.senderSocketId).emit('mjpeg:demand', { active });
+  }
+
   if (config.mjpegStreamer) {
-    config.mjpegStreamer.onDemandChange = (roomId, active) => {
-      // If the local PC viewer is already actively streaming WebRTC frames into the bridge,
-      // never ask the phone camera to upload MJPEG frames
-      if (active && config.hasLocalVcamBridge && config.hasLocalVcamBridge(roomId)) {
+    config.mjpegStreamer.onDemandChange = syncMjpegDemand;
+    config.onVcamBridgeStarted = (roomId) => {
+      bridgedRooms.add(roomId);
+      syncMjpegDemand(roomId);
+      if (bridgeWatch) {
         return;
       }
-      const room = roomManager.getRoom(roomId);
-      if (room && room.senderSocketId) {
-        io.to(room.senderSocketId).emit('mjpeg:demand', { active });
-      }
+      // The page stops without saying so (closed tab, lost network); the sender then has to take over.
+      bridgeWatch = setInterval(() => {
+        for (const bridgedRoom of bridgedRooms) {
+          if (!isVcamBridged(bridgedRoom)) {
+            bridgedRooms.delete(bridgedRoom);
+            syncMjpegDemand(bridgedRoom);
+          }
+        }
+        if (bridgedRooms.size === 0) {
+          clearInterval(bridgeWatch);
+          bridgeWatch = null;
+        }
+      }, 1000);
+      bridgeWatch.unref();
     };
   }
 
@@ -306,10 +342,9 @@ export function setupSignaling(httpServer, config, logger) {
         }
 
         // A consumer may already be waiting on /stream/:roomId before the sender joins
-        if (result.role === 'sender' && config.mjpegStreamer && config.mjpegStreamer.hasDemand(roomId)) {
-          if (!config.hasLocalVcamBridge || !config.hasLocalVcamBridge(roomId)) {
-            socket.emit('mjpeg:demand', { active: true });
-          }
+        if (result.role === 'sender' && config.mjpegStreamer) {
+          senderMjpegDemand.delete(roomId);
+          syncMjpegDemand(roomId);
         }
 
         // Notify client and peer if peer is present
@@ -561,7 +596,7 @@ export function setupSignaling(httpServer, config, logger) {
         return;
       }
 
-      if (!config.mjpegStreamer || !config.mjpegStreamer.hasDemand(membership.roomId)) {
+      if (!config.mjpegStreamer || !config.mjpegStreamer.hasDemand(membership.roomId) || isVcamBridged(membership.roomId)) {
         return;
       }
 
@@ -714,6 +749,9 @@ export function setupSignaling(httpServer, config, logger) {
         if (config.mjpegStreamer) {
           config.mjpegStreamer.clearRoom(roomId);
         }
+        senderMjpegDemand.delete(roomId);
+      } else if (promotedSenderId && config.mjpegStreamer) {
+        syncMjpegDemand(roomId);
       }
 
       if (leaveResult.isStudio) {
@@ -1259,6 +1297,9 @@ export function setupSignaling(httpServer, config, logger) {
       const targetCameraId = payload && payload.cameraId;
       if (targetCameraId && room.senderSocketIds && room.senderSocketIds.has(targetCameraId)) {
         room.senderSocketId = targetCameraId;
+        if (config.mjpegStreamer) {
+          syncMjpegDemand(membership.roomId);
+        }
         io.to(membership.roomId).emit('studio:switched', {
           activeCameraId: targetCameraId
         });

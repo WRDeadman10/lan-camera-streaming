@@ -401,6 +401,7 @@ export function createServer(config, logger) {
 
   // Local WebRTC Virtual Camera Frame Bridge
   const activeVcamBridges = new Map(); // roomId -> timestamp
+  const latestVcamFrameTimes = new Map(); // roomId -> capture time of the newest frame, sent by the page
   config.hasLocalVcamBridge = function(roomId) {
     const lastSeen = activeVcamBridges.get(roomId);
     return Boolean(lastSeen && (Date.now() - lastSeen < 3000));
@@ -462,6 +463,7 @@ export function createServer(config, logger) {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Access-Pin');
+    res.setHeader('Access-Control-Max-Age', '600'); // otherwise the browser asks again every few seconds, between frames
     res.setHeader('Access-Control-Allow-Private-Network', 'true');
     res.status(204).end();
   });
@@ -507,11 +509,26 @@ export function createServer(config, logger) {
         for (const [key, seenAt] of activeVcamBridges) {
           if (nowMs - seenAt > 60000) {
             activeVcamBridges.delete(key);
+            latestVcamFrameTimes.delete(key);
           }
         }
       }
+      const wasBridged = config.hasLocalVcamBridge(roomId);
       if (activeVcamBridges.size < 1024 || activeVcamBridges.has(roomId)) {
         activeVcamBridges.set(roomId, nowMs);
+        if (!wasBridged && typeof config.onVcamBridgeStarted === 'function') {
+          config.onVcamBridgeStarted(roomId);
+        }
+
+        // The page uploads several frames in parallel, so one can overtake another; showing it would jump back in time.
+        const capturedAt = Number(req.query.t);
+        if (Number.isFinite(capturedAt) && capturedAt > 0) {
+          if (wasBridged && capturedAt < (latestVcamFrameTimes.get(roomId) || 0)) {
+            res.status(200).send('Late frame skipped');
+            return;
+          }
+          latestVcamFrameTimes.set(roomId, capturedAt);
+        }
       }
       if (format === 'raw') {
         if (!vcamShmBridge.isConnected()) {

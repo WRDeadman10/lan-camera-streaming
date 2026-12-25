@@ -718,6 +718,14 @@ Decision: **ADR-025**.
 - [x] `tests/release-downloads.test.js` (11 tests); existing download tests pin `DOWNLOADS_FROM_GITHUB=false`. Live check against GitHub: both routes answer 302 to the 1.0.46 assets and the followed download is 200.
 - [ ] Browser check of the viewer "Download Driver" link (hidden iframe following the redirect) in real Chrome.
 
+### P4.29 — Virtual Camera Frame Rate (ADR-057)
+- [x] Frames are paced, encoded and uploaded in a worker; parallel uploads; frame size follows the uplink; real frame rate shown on the page.
+- [x] Phone and viewer page never upload for the virtual camera at the same time; the phone takes over when the page goes silent.
+- [x] DirectShow filter: 30 fps, no color bars between frames (`vcam` submodule).
+- [x] Tests: `tests/vcam-uploader.test.js`, `tests/viewer-vcam-pump.test.js`, demand hand-over in `tests/mjpeg.test.js`.
+- [ ] Build and reinstall the driver on the user's PC (UAC) for the DirectShow fix; the page and server fixes work with the installed driver.
+- [ ] Python consumers of `/stream` get no frames while a page on the server's own PC feeds the camera with raw frames.
+
 ### P4.28 — Session Lifecycle Audit: Ghost Senders and Inconsistent Reconnects (ADR-055)
 - [x] Ghost sender after Back/Stop during a start or rejoin; streams ended by download and app links; 45 s ghosts after a lost network.
 - [x] Dead media paths recover by themselves; control lease, control toggle and PIN survive a reconnect; wrong PIN is not retried.

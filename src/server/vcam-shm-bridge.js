@@ -74,14 +74,21 @@ export class VcamShmBridge {
       return false;
     }
 
-    try {
-      const packet = Buffer.allocUnsafe(12 + rgbBuffer.length);
-      packet.writeUInt32LE(width, 0);
-      packet.writeUInt32LE(height, 4);
-      packet.writeUInt32LE(rgbBuffer.length, 8);
-      rgbBuffer.copy(packet, 12);
+    // One frame may wait. A longer queue only makes the camera lag behind (3.7 MB per frame) when the PC is busy.
+    if (this.socket.writableLength > rgbBuffer.length + 12) {
+      return false;
+    }
 
-      this.socket.write(packet);
+    try {
+      const header = Buffer.allocUnsafe(12);
+      header.writeUInt32LE(width, 0);
+      header.writeUInt32LE(height, 4);
+      header.writeUInt32LE(rgbBuffer.length, 8);
+
+      this.socket.cork();
+      this.socket.write(header);
+      this.socket.write(rgbBuffer);
+      this.socket.uncork();
       return true;
     } catch (err) {
       this.logger.warn(`Failed to write frame to SHM bridge: ${err.message}`);

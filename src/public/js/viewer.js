@@ -7,6 +7,7 @@
 import { showError, clearError, showInfo, clearInfo, updateStatus, logDiagnostic, parseCandidateSummary, setupDiagnosticsControls, setPathIndicator, describePath, isLocalHostname, fetchLocalServerOrigin, updateVitals, captureFrameSnapshot, copyTextToClipboard, setupCollapsibleDrawer, setupPasswordToggle, StreamRecorder, StreamTransformController, parseUrlStreamParams, buildShareUrl, closeSocketOnPageLeave } from './ui-utils.js';
 import { WebRtcPeer } from './webrtc-peer.js';
 import { isLoopbackHostname } from './helper-transport.js';
+import { VcamPump } from './vcam-pump.js';
 import { calculateVideoRenderBox, translateScreenCoordinates } from './control-coords.js';
 import { ZoomController } from './zoom-controller.js';
 import { MobileRemoteController } from './mobile-control.js';
@@ -66,6 +67,7 @@ const overlayTitle = document.getElementById('overlayTitle');
 const overlaySubtitle = document.getElementById('overlaySubtitle');
 const roomHintBadge = document.getElementById('roomHintBadge');
 const btnSetWebcam = document.getElementById('btnSetWebcam');
+const vcamStatusText = document.getElementById('vcamStatusText');
 const btnDownloadDriver = document.getElementById('btnDownloadDriver');
 const studioSwitcherBar = document.getElementById('studioSwitcherBar');
 const studioCamerasList = document.getElementById('studioCamerasList');
@@ -317,11 +319,7 @@ const canvasContext = remoteCanvas ? remoteCanvas.getContext('2d') : null;
 
 setupPasswordToggle('btnTogglePin', 'accessPin');
 
-let isVcamPumping = false;
-let vcamPumpingInterval = null;
 let resolvedLocalVcamOrigin = undefined; // undefined = not probed yet, string = local origin, null = remote
-const vcamCanvas = document.createElement('canvas');
-const vcamCtx = vcamCanvas.getContext('2d', { willReadFrequently: true });
 
 async function resolveLocalVcamOrigin() {
   if (resolvedLocalVcamOrigin !== undefined) {
@@ -342,113 +340,42 @@ async function resolveLocalVcamOrigin() {
   return resolvedLocalVcamOrigin;
 }
 
-function getScaledVcamDimensions(srcW, srcH) {
-  const maxW = 1280;
-  const maxH = 720;
-  const scale = Math.min(1, maxW / srcW, maxH / srcH);
-  const w = Math.max(2, Math.floor(srcW * scale) & ~1);
-  const h = Math.max(2, Math.floor(srcH * scale) & ~1);
-  return { w, h };
+const vcamPump = new VcamPump(remoteVideo, handleVcamEvent);
+
+function showVcamStatus(text) {
+  if (vcamStatusText) {
+    vcamStatusText.textContent = text;
+    vcamStatusText.style.display = text ? 'block' : 'none';
+  }
 }
 
-const VcamRemoteMinFrameIntervalMs = 66; // ~15 fps: JPEG frames go up to a remote server and back down to the driver
-const VcamUploadTimeoutMs = 2500;
-let lastVcamUploadAt = 0;
-let vcamRejectedCount = 0;
-let vcamPausedUntil = 0;
-
-/**
- * POST one frame with a deadline, so one hung request cannot freeze the pump, and look at the answer: a rejected PIN
- * (401) used to be ignored and the pump uploaded rejected frames forever without any message.
- */
-function postVcamFrame(url, contentType, body) {
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), VcamUploadTimeoutMs) : null;
-  fetch(url, { method: 'POST', headers: { 'Content-Type': contentType }, body, signal: controller ? controller.signal : undefined })
-    .then((res) => {
-      if (res.ok) {
-        vcamRejectedCount = 0;
-        return;
-      }
-      if (res.status === 429) {
-        // Somebody at this address guessed PINs: the lockout ends by itself, so the camera must come back by itself too.
-        const waitSeconds = parseInt(res.headers.get('Retry-After'), 10) || 30;
-        vcamPausedUntil = performance.now() + waitSeconds * 1000;
-        logDiagnostic(`[VCAM] Too many wrong PINs from this network. The virtual camera continues in ${waitSeconds} s.`, 'WARN');
-        return;
-      }
-      vcamRejectedCount += 1;
-      if (vcamRejectedCount === 5) {
-        logDiagnostic(`[VCAM] The server keeps rejecting virtual camera frames (HTTP ${res.status}). Check the Access PIN and Room ID.`, 'ERROR');
-        stopVcamFramePump();
-      }
-    })
-    .catch(() => {})
-    .finally(() => {
-      if (timer) clearTimeout(timer);
-      isVcamPumping = false;
-    });
+function handleVcamEvent(event) {
+  if (event.type === 'stats') {
+    showVcamStatus(`Sending to the webcam: ${event.fps} FPS, ${event.width}x${event.height}`);
+  } else if (event.type === 'paused') {
+    showVcamStatus(`Webcam paused for ${event.seconds} s`);
+    logDiagnostic(`[VCAM] Too many wrong PINs from this network. The virtual camera continues in ${event.seconds} s.`, 'WARN');
+  } else if (event.type === 'rejected') {
+    showVcamStatus('Webcam stopped: the server refused the frames. Join the room again.');
+    logDiagnostic(`[VCAM] The server keeps rejecting virtual camera frames (HTTP ${event.status}). Check the Access PIN and Room ID.`, 'ERROR');
+  } else if (event.type === 'failed') {
+    showVcamStatus('Webcam stopped: this browser cannot send frames in the background. Use a current Chrome or Edge.');
+    logDiagnostic('[VCAM] The frame worker failed to start.', 'ERROR');
+  }
 }
 
-function pumpVcamFrame() {
-  if (isVcamPumping || performance.now() < vcamPausedUntil) return;
-  if (!remoteVideo || remoteVideo.readyState < 2 || remoteVideo.paused || remoteVideo.ended) return;
-  if (!resolvedLocalVcamOrigin) {
-    const nowMs = performance.now();
-    if (nowMs - lastVcamUploadAt < VcamRemoteMinFrameIntervalMs) return;
-    lastVcamUploadAt = nowMs;
-  }
-
-  const srcW = remoteVideo.videoWidth || 1280;
-  const srcH = remoteVideo.videoHeight || 720;
-  const { w, h } = getScaledVcamDimensions(srcW, srcH);
-  if (vcamCanvas.width !== w || vcamCanvas.height !== h) {
-    vcamCanvas.width = w;
-    vcamCanvas.height = h;
-  }
-
-  isVcamPumping = true;
-  vcamCtx.drawImage(remoteVideo, 0, 0, w, h);
-
+function startVcamFramePump(localOrigin) {
   const roomId = currentRoomId || (roomIdInput && roomIdInput.value.trim());
-  // The PIN this page joined with: every key typed into the field meanwhile would be sent as another wrong PIN.
+  // The PIN this page joined with, not whatever is being typed into the field.
   const pin = rememberedPin || (accessPinInput && accessPinInput.value.trim()) || '123456';
-
-  if (resolvedLocalVcamOrigin) {
-    try {
-      const imageData = vcamCtx.getImageData(0, 0, w, h);
-      postVcamFrame(`${resolvedLocalVcamOrigin}/api/vcam/bridge-frame?room=${encodeURIComponent(roomId)}&pin=${encodeURIComponent(pin)}&format=raw&w=${w}&h=${h}`, 'application/octet-stream', imageData.data.buffer);
-      return;
-    } catch {
-      // Fall back to JPEG if getImageData fails
-    }
-  }
-
-  vcamCanvas.toBlob((blob) => {
-    if (!blob) {
-      isVcamPumping = false;
-      return;
-    }
-
-    postVcamFrame(`/api/vcam/bridge-frame?room=${encodeURIComponent(roomId)}&pin=${encodeURIComponent(pin)}&w=${w}&h=${h}`, 'image/jpeg', blob);
-  }, 'image/jpeg', resolvedLocalVcamOrigin === undefined || resolvedLocalVcamOrigin ? 0.82 : 0.75);
+  const query = `room=${encodeURIComponent(roomId)}&pin=${encodeURIComponent(pin)}${localOrigin ? '&format=raw' : ''}`;
+  vcamPump.start({ url: `${localOrigin || window.location.origin}/api/vcam/bridge-frame?${query}`, raw: Boolean(localOrigin) });
+  showVcamStatus('Starting the webcam...');
 }
 
 function stopVcamFramePump() {
-  if (vcamPumpingInterval) {
-    clearInterval(vcamPumpingInterval);
-    vcamPumpingInterval = null;
-  }
-  vcamRejectedCount = 0;
-}
-
-function startVcamFramePump() {
-  if (vcamPumpingInterval) return;
-  vcamRejectedCount = 0;
-  if (resolvedLocalVcamOrigin === undefined) {
-    resolveLocalVcamOrigin().catch(() => {});
-  }
-  vcamPumpingInterval = setInterval(pumpVcamFrame, 33); // ~30 FPS with backpressure
+  vcamPump.stop();
+  showVcamStatus('');
 }
 
 if (btnSetWebcam) {
@@ -474,7 +401,7 @@ if (btnSetWebcam) {
     }
 
     // Start local WebRTC frame bridge pump (raw SHM when local, MJPEG fallback when remote)
-    startVcamFramePump();
+    startVcamFramePump(localOrigin);
 
     const deeplink = `lancam://stream?room=${encodeURIComponent(roomId)}&pin=${encodeURIComponent(pin)}&host=${encodeURIComponent(host)}&port=${encodeURIComponent(port)}`;
     logDiagnostic(`[VCAM] Triggering webcam deeplink (${localOrigin ? 'raw SHM' : 'MJPEG'}): ${deeplink}`, 'INFO');
@@ -1334,10 +1261,7 @@ function leaveRoom() {
   tunnelNextFrameBlob = null;
   tunnelIsRendering = false;
 
-  if (vcamPumpingInterval) {
-    clearInterval(vcamPumpingInterval);
-    vcamPumpingInterval = null;
-  }
+  stopVcamFramePump();
 
   const lastRoom = rememberedRoomId || currentRoomId || getSessionLastRoom();
   if (lastRoom) {

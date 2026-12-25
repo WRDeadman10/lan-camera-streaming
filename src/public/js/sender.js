@@ -16,6 +16,7 @@ import { getChatManager } from './chat.js';
 import { renderRoster } from './participants-roster.js';
 import { setupMdnsWarningAndGuidance } from './mdns-detector.js';
 import { HelperTransport } from './helper-transport.js';
+import { startBackgroundInterval } from './background-timer.js';
 import { ClipboardMessageType, ClipboardRelay, ClipboardSubscribeType, createClipboardTransport, createSubscribeMessage, sanitizeClipboardMessage } from './clipboard-sync.js';
 
 let mdnsController = null;
@@ -3418,7 +3419,7 @@ function stopStatsPolling() {
 function startMjpegFrameLoop() {
   stopMjpegFrameLoop();
   // Capture frame every 66ms (~15 FPS), only while an HTTP/Python consumer is connected
-  mjpegInterval = setInterval(() => {
+  mjpegInterval = startBackgroundInterval(() => {
     if (!socket || !localVideo || !cameraManager.currentStream || localVideo.readyState < 2 || mjpegIsEncoding) {
       return;
     }
@@ -3458,7 +3459,7 @@ function startMjpegFrameLoop() {
 
 function stopMjpegFrameLoop() {
   if (mjpegInterval) {
-    clearInterval(mjpegInterval);
+    mjpegInterval.stop();
     mjpegInterval = null;
   }
   mjpegIsEncoding = false;
@@ -3498,7 +3499,7 @@ function startTunnelFrameLoop() {
 
   logDiagnostic(`Starting experimental tunnel relay loop: ${targetWidth}x${targetHeight} @ ${targetFps} FPS (Q=${targetQuality})`);
 
-  tunnelInterval = setInterval(() => {
+  tunnelInterval = startBackgroundInterval(() => {
     // Nothing is queued while offline (a backlog of frames used to flush on reconnect), and nothing is uploaded
     // when no viewer is present, which would otherwise keep consuming tunnel quota.
     if (!socket || !socket.connected || !localVideo || !cameraManager.currentStream || localVideo.readyState < 2 || tunnelIsEncoding || viewerPeerCountForTunnel() === 0) {
@@ -3559,7 +3560,7 @@ function startTunnelFrameLoop() {
 
 function stopTunnelFrameLoop() {
   if (tunnelInterval) {
-    clearInterval(tunnelInterval);
+    tunnelInterval.stop();
     tunnelInterval = null;
   }
   tunnelIsEncoding = false;

@@ -1259,6 +1259,18 @@ With the server on an Oracle VM (`https://lan-camera.duckdns.org`) and the helpe
 - **Viewer page:** a `429` pauses the virtual camera upload until `Retry-After` instead of stopping it, and the upload uses the PIN the page joined with, not the text currently in the PIN field.
 - **Known limits:** an address still gets about 10 guesses per minute (plus 10 joins), so a public server needs a long PIN and never the default. Behind a tunnel or proxy without `TRUST_PROXY=true` all visitors share one address, so a guesser there pauses these routes for all of them; streams that are already open continue. With `TRUST_PROXY=true` the port itself must not be reachable from outside, because a direct client could invent addresses.
 
+## ADR-057 — Virtual camera frames are sent from a worker
+
+**Status:** accepted (2026-12-25)
+
+- **Problem (owner):** the virtual camera sometimes drops to a very low frame rate. Measured in Chrome with a 30 fps WebRTC picture: 8 fps on the hosted route and 0.4-1.6 fps as soon as the viewer tab was hidden or covered, which is the normal situation while Teams or Zoom uses the camera.
+- **Causes:** (1) the page paced and encoded frames with its own timer, and browsers slow the timers of a hidden page to one per second; (2) one upload at a time, so the frame rate could never exceed 1 / round trip; (3) the phone was told to upload frames for the driver too, or not, depending on which side started first, so two pictures were mixed or nobody took over; (4) the DirectShow filter showed color bars whenever no *new* frame had arrived and ran at about 21 fps.
+- **Decision:** `vcam-worker.js` paces (24 fps JPEG, 30 fps raw), encodes and uploads; the page only hands over a bitmap of its video element when the worker asks (the element, not the track, because only the element applies a phone's rotation). `vcam-uploader.js` holds the rules: up to 4 JPEG uploads in parallel, smaller frames (720p, 540p, 360p, 270p) when the uplink cannot keep 15 fps, larger again after a calm period, `5xx` is retried, `429` pauses, five other refusals stop it. The viewer page shows the real frame rate under "Set as Webcam".
+- **Server:** each frame carries its send time, and one that was overtaken is skipped. `syncMjpegDemand` is the only place that tells a sender to upload MJPEG: somebody reads the stream **and** no viewer page feeds it. When the page goes silent for 3 s the phone takes over. A studio camera that is no longer live is told to stop.
+- **Sender page:** its MJPEG and tunnel loops use `background-timer.js`, so a hidden sender tab keeps its pace.
+- **Result (same machine):** hosted route 24 fps visible and hidden, local route about 25 fps, 14 fps on a 1 Mbit/s uplink with 200 ms round trip. DirectShow 30 fps without color bars.
+- **Known limits:** Windows gives the browser of a hidden page less CPU, so on a fully loaded PC the rate still falls. On a hosted server every frame still travels PC -> server -> PC; feeding the driver on the PC directly would need an authenticated local endpoint in the driver.
+
 ## Open decisions to revisit after the first working stream
 
 - Whether to code-sign the installer and executables (ADR-024).

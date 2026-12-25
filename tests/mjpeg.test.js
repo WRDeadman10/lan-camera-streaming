@@ -162,6 +162,51 @@ test('Sender joining after a consumer connected is told to start uploading', asy
   }
 });
 
+test('the phone stops uploading while a viewer page feeds the virtual camera and takes over when it goes silent', async () => {
+  const config = loadConfig({ PORT: '3064', ACCESS_PIN: 'bridge123', ENABLE_MDNS: 'false', ENABLE_RTSP: 'false', ENABLE_VCAM_SHM_BRIDGE: 'false' });
+  config.mjpegStreamer = new MjpegStreamer();
+  const logger = new Logger('error');
+  const { httpServer } = createServer(config, logger);
+  setupSignaling(httpServer, config, logger);
+  await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${httpServer.address().port}`;
+  const phone = Client(baseUrl);
+  const consumer = new AbortController();
+  const demands = [];
+  phone.on('mjpeg:demand', ({ active }) => demands.push(active));
+  const until = async (count) => {
+    for (let i = 0; i < 250 && demands.length < count; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  const postFrame = (capturedAt, marker) => fetch(`${baseUrl}/api/vcam/bridge-frame?room=bridge-room&pin=bridge123&t=${capturedAt}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'image/jpeg' },
+    body: Buffer.concat([MockJpegFrame, Buffer.from(marker)])
+  });
+
+  try {
+    await phone.emitWithAck('room:join', { roomId: 'bridge-room', role: 'sender', pin: 'bridge123' });
+    await fetch(`${baseUrl}/stream/bridge-room?pin=bridge123`, { signal: consumer.signal });
+    await until(1);
+    assert.deepEqual(demands, [true], 'only the driver is connected: the phone uploads');
+
+    await postFrame(2000, 'newer');
+    await until(2);
+    assert.deepEqual(demands, [true, false], 'the viewer page took over');
+    await postFrame(1000, 'older');
+    assert.ok(config.mjpegStreamer.latestFrames.get('bridge-room').toString('latin1').endsWith('newer'), 'an overtaken frame is not shown');
+
+    await until(3);
+    assert.deepEqual(demands, [true, false, true], 'the page went silent: the phone uploads again');
+  } finally {
+    consumer.abort();
+    phone.disconnect();
+    httpServer.closeAllConnections();
+    await new Promise((resolve) => httpServer.close(resolve));
+  }
+});
+
 test('MjpegStreamer reports demand for pending snapshots and resolves them with the next frame', async () => {
   const streamer = new MjpegStreamer();
   const changes = [];

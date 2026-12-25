@@ -52,11 +52,11 @@ test('sender: a failed camera switch restores the default camera instead of leav
   assert.match(senderSource, /recoverCaptureAfterFailedSwitch\(\)\.catch/);
 });
 
-test('viewer: virtual camera frames are uploaded with a deadline and rejected frames stop the pump', () => {
-  assert.match(viewerSource, /function postVcamFrame\(/);
-  assert.match(viewerSource, /VcamUploadTimeoutMs/);
-  assert.match(viewerSource, /vcamRejectedCount === 5/);
-  assert.match(viewerSource, /stopVcamFramePump\(\);/);
+test('viewer: virtual camera frames are uploaded with a deadline, off the page thread (behaviour: vcam-uploader.test.js)', () => {
+  const workerSource = fs.readFileSync(path.join(__dirname, '../src/public/js/vcam-worker.js'), 'utf8');
+  assert.match(workerSource, /controller\.abort\(\), UploadTimeoutMs/);
+  assert.match(viewerSource, /new VcamPump\(/);
+  assert.doesNotMatch(viewerSource, /setInterval\(pumpVcamFrame/);
 });
 
 test('viewer: the raw local fast path is only used for a server verified as running on this PC', () => {
