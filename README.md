@@ -24,6 +24,17 @@ Production-ready self-hosted WebRTC camera streaming application for Windows and
 
 ---
 
+## Downloads
+
+| What | For | Latest release |
+|---|---|---|
+| **LAN Camera Streaming** (`lan-camera-streamingv<version>.exe`) | The server, in one file | [Latest release](https://github.com/WRDeadman10/lan-camera-streaming/releases/latest) |
+| **Remote Control Helper** (`control-helper-setup.exe`) | The PC that is shared or controlled | [Latest release](https://github.com/WRDeadman10/remote-control-helper/releases/latest) · [direct download](https://github.com/WRDeadman10/remote-control-helper/releases/latest/download/control-helper-setup.exe) |
+| **LAN Phone Camera driver** (`lan-camera-setupv<version>.exe`) | The PC that uses the stream as a webcam | [Latest release](https://github.com/WRDeadman10/DirectShow/releases/latest) |
+
+The helper and the driver live in their own repositories (submodules `remote-control-helper` and `vcam`). The download buttons
+in the web app always lead to their latest release.
+
 ## Documentation
 
 | Read | For |
