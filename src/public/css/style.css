@@ -3294,6 +3294,10 @@ body.chat-drawer-open {
   .special-keys-grid {
     grid-template-columns: repeat(4, 1fr);
   }
+
+  .key-pad-gap {
+    display: none;
+  }
 }
 
 

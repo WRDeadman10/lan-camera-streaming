@@ -185,6 +185,14 @@
       <aside class="sidebar-pane" aria-label="Session Controls">
         <div id="errorAlert" class="alert alert-danger" role="alert"></div>
         <div id="infoAlert" class="alert alert-info" role="status"></div>
+        <div id="emergencyStopNotice" class="alert alert-danger" role="alert">
+          <span>Remote input is stopped on this PC (emergency stop).</span>
+          <button type="button" id="btnResetEmergencyStop" class="btn btn-secondary btn-sm" style="margin-top: 8px;">Resume remote input</button>
+        </div>
+        <div id="backgroundScreenNotice" class="alert alert-info" role="status">
+          <span id="backgroundScreenText"></span>
+          <button type="button" id="btnStopBackgroundScreen" class="btn btn-secondary btn-sm" style="margin-top: 8px;">Stop background streaming</button>
+        </div>
 
         <!-- WebRTC mDNS Local IP Concealment Warning Banner (Shown only if direct LAN connection fails) -->
         <div id="mdnsWarningBanner" class="alert alert-warning" style="display: none; margin-bottom: 14px; padding: 10px 14px; border-radius: var(--radius-md); border: 1px solid rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.12);">

@@ -551,6 +551,15 @@ export class WebRtcPeer {
   }
 
   /**
+   * Whether input sent now would arrive. The channel stays "open" for a long time after the connection behind it is lost;
+   * everything sent in that time is only queued.
+   * @returns {boolean}
+   */
+  isControlDataChannelUsable() {
+    return this.isControlDataChannelOpen() && Boolean(this.peerConnection && this.peerConnection.connectionState === 'connected');
+  }
+
+  /**
    * Bytes queued in the control DataChannel's send buffer (clipboard transfers wait for it to drain before sending more).
    * @returns {number}
    */

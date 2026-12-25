@@ -15,7 +15,7 @@ import { formatSenderStats } from './sender-stats.js';
 import { getChatManager } from './chat.js';
 import { renderRoster } from './participants-roster.js';
 import { setupMdnsWarningAndGuidance } from './mdns-detector.js';
-import { HelperTransport } from './helper-transport.js';
+import { HelperStoredPortKey, HelperTransport } from './helper-transport.js';
 import { startBackgroundInterval } from './background-timer.js';
 import { ClipboardMessageType, ClipboardRelay, ClipboardSubscribeType, createClipboardTransport, createSubscribeMessage, sanitizeClipboardMessage } from './clipboard-sync.js';
 
@@ -419,7 +419,7 @@ function rememberSenderToken(roomId, token) {
 
 // Join refusals that a retry can never fix. Retrying a wrong PIN every 3 s also locked out everyone behind the same address.
 const PermanentJoinErrors = new Map([
-  ['SENDER_BUSY', 'Room already has an active sender. Change the Room ID or stop the other sender.'],
+  ['SENDER_BUSY', 'Another sender is already streaming in this room. It can be a page on another device, or the background screen service of a PC, which shows no window. Stop it there, or use a different Room ID.'],
   ['INVALID_PIN', 'Wrong access PIN. Correct it and press Start again.'],
   ['INVALID_ROOM_ID', 'Invalid Room ID. Use 3-32 letters, digits, "-" or "_".'],
   ['MODE_MISMATCH', 'Viewers are waiting in this room with another Transport Mode. Select the same mode, or use a different Room ID.']
@@ -634,6 +634,63 @@ function getHelperWsUrl() {
   return helperTransport.wsUrl();
 }
 let nativeScreenServiceRunning = false;
+let backgroundTakeoverGeneration = -1;
+let finishHandover = null; // set while this page waits for the background service to take its place
+
+/** Says that this PC streams its screen without any page: it occupies the room and shows no window of its own. */
+function renderBackgroundScreenNotice(nativeStream) {
+  const notice = document.getElementById('backgroundScreenNotice');
+  const text = document.getElementById('backgroundScreenText');
+  if (!notice || !text) {
+    return;
+  }
+  const isShown = Boolean(nativeScreenServiceRunning && !isStreamingRequested);
+  const room = nativeStream && nativeStream.roomId ? ` in room "${nativeStream.roomId}"` : '';
+  text.textContent = isShown ? `This PC is streaming its screen in the background${room}. It keeps running when this page is closed.` : '';
+  notice.classList.toggle('visible', isShown);
+}
+
+async function stopNativeScreenService() {
+  const res = await fetch(getHelperHttpUrl('/screen/stop'), {
+    method: 'POST',
+    headers: getHelperHeaders(false),
+    mode: getHelperFetchMode()
+  });
+  if (res.ok) {
+    nativeScreenServiceRunning = false;
+    if (btnNativeScreenService) {
+      btnNativeScreenService.textContent = '▶ Start Background Screen Service';
+    }
+    renderBackgroundScreenNotice(null);
+  }
+  return res.ok;
+}
+
+/**
+ * The room is taken: when it is this PC's own background service, pressing Start means "I want the page instead".
+ * @returns {Promise<boolean>} true when the service was asked to leave and joining again makes sense
+ */
+async function takeRoomBackFromBackgroundService(generation) {
+  if (backgroundTakeoverGeneration === generation) {
+    return false; // already tried for this start: somebody else has the room
+  }
+  backgroundTakeoverGeneration = generation;
+  try {
+    if (!(await checkControlHelperRunning(true))) {
+      return false;
+    }
+    const native = helperTransport.lastHealth ? helperTransport.lastHealth.nativeStream : null;
+    const isSameRoom = Boolean(native && (native.roomId === activeRoomId || (!native.handover && native.owner === 'other')));
+    if (!native || !native.running || !isSameRoom) {
+      return false;
+    }
+    logDiagnostic('[CONTROL-HELPER] The background screen service of this PC has the room. Asking it to leave...', 'INFO');
+    return await stopNativeScreenService();
+  } catch (err) {
+    logDiagnostic(`[CONTROL-HELPER] Could not stop the background screen service: ${err.message}`, 'WARN');
+    return false;
+  }
+}
 
 let helperWs = null;
 let helperDetected = false;
@@ -667,9 +724,111 @@ function launchControlHelperDeeplink(userGesture = false) {
   logDiagnostic('[CONTROL-HELPER] Invoked lancam-control://start deeplink to launch local helper.', 'INFO');
 }
 
+// The helper can stop or restart while somebody controls this PC. Until it answers again the input is dropped (a click
+// delivered seconds later would hit something else), both people are told, and this page looks for the helper by itself.
+const HelperRetryDelaysMs = [1000, 2000, 4000, 8000, 15000];
+const HelperNoticeMs = 6000;
+let isHelperLost = false;
+let helperRetryTimer = null;
+let helperRetryCount = 0;
+const helperAlertTitle = document.getElementById('controlHelperAlertTitle');
+const helperAlertMsg = document.getElementById('controlHelperAlertMsg');
+const HelperMissingTitle = helperAlertTitle ? helperAlertTitle.textContent : '';
+const HelperMissingText = helperAlertMsg ? helperAlertMsg.textContent : '';
+
+function announceHelperState(available) {
+  if (activeControllerId && socket && socket.connected && hasJoinedRoom) {
+    socket.emit('control:helper-state', { roomId: activeRoomId, available });
+  }
+}
+
+function clearHelperLoss() {
+  isHelperLost = false;
+  helperRetryCount = 0;
+  clearTimeout(helperRetryTimer);
+  helperRetryTimer = null;
+}
+
+function markHelperLost() {
+  if (isHelperLost || !controlToggle || !controlToggle.checked) {
+    return;
+  }
+  isHelperLost = true;
+  helperTransport.reset();
+  logDiagnostic('[CONTROL-HELPER] The helper is not answering. Looking for it again...', 'WARN');
+  showToast('The control helper on this PC is not answering. Remote control pauses until it is back.', 'warn', HelperNoticeMs);
+  updateHelperUIState(false);
+  announceHelperState(false);
+  scheduleHelperRetry();
+}
+
+function scheduleHelperRetry() {
+  const delayMs = HelperRetryDelaysMs[Math.min(helperRetryCount, HelperRetryDelaysMs.length - 1)];
+  helperRetryCount += 1;
+  clearTimeout(helperRetryTimer);
+  helperRetryTimer = setTimeout(async () => {
+    const isRunning = await checkControlHelperRunning();
+    if (!isHelperLost) {
+      return; // found by another check, or remote control was switched off meanwhile
+    }
+    if (isRunning) {
+      updateHelperUIState(true);
+      connectHelperWebSocket();
+    } else {
+      scheduleHelperRetry();
+    }
+  }, delayMs);
+}
+
+/** The emergency stop is set and lifted by the person at this PC only; a viewer has no message for it. */
+function renderEmergencyStopNotice(isStopped) {
+  const notice = document.getElementById('emergencyStopNotice');
+  if (notice) {
+    notice.classList.toggle('visible', isStopped);
+  }
+}
+
+async function resumeRemoteInput() {
+  const message = { type: 'reset_emergency_stop' };
+  let isAccepted = sendToHelperSocket(message);
+  if (!isAccepted) {
+    const res = await fetch(getHelperHttpUrl('/input'), {
+      method: 'POST',
+      headers: getHelperHeaders(true),
+      body: JSON.stringify(message),
+      mode: getHelperFetchMode()
+    });
+    isAccepted = res.ok;
+  }
+  if (!isAccepted) {
+    showToast('The helper did not accept this from here. Open this page on this PC at http://localhost, or restart the helper.', 'error', HelperNoticeMs);
+    return;
+  }
+  setTimeout(() => checkControlHelperRunning(true), EmergencyStopRecheckMs);
+}
+
+const EmergencyStopRecheckMs = 500;
+const RejectedInputCheckIntervalMs = 3000;
+let lastRejectedInputCheckAt = 0;
+
+/** @param {Object} frame a helper WebSocket message that is not about the clipboard */
+function handleHelperStatusFrame(frame) {
+  if (typeof frame.emergencyStop === 'boolean') {
+    renderEmergencyStopNotice(frame.emergencyStop);
+    return;
+  }
+  // The helper refuses every single event while it is stopped, so asking for the reason must not happen for each of them.
+  const now = Date.now();
+  if (frame.status === 'error' && frame.error === 'Injection failed or rejected' && now - lastRejectedInputCheckAt >= RejectedInputCheckIntervalMs) {
+    lastRejectedInputCheckAt = now;
+    checkControlHelperRunning(true);
+  }
+}
+
 function updateHelperUIState(isRunning) {
   helperDetected = isRunning;
   if (!controlToggle || !controlToggle.checked) {
+    clearHelperLoss();
     if (controlHelperAlert) {
       controlHelperAlert.style.display = 'none';
     }
@@ -680,6 +839,18 @@ function updateHelperUIState(isRunning) {
       nativeHostControls.style.display = 'none';
     }
     return;
+  }
+
+  if (isRunning && isHelperLost) {
+    clearHelperLoss();
+    showToast('The control helper on this PC is back.', 'success', HelperNoticeMs);
+    announceHelperState(true);
+  }
+  if (helperAlertTitle && helperAlertMsg) {
+    helperAlertTitle.textContent = isHelperLost ? 'Control Helper Not Answering' : HelperMissingTitle;
+    helperAlertMsg.textContent = isHelperLost
+      ? 'Remote control is paused: the helper was closed, is restarting, or does not allow this page. This page connects again by itself when it is back.'
+      : HelperMissingText;
   }
 
   if (isRunning) {
@@ -738,6 +909,7 @@ async function checkControlHelperRunning(force = false) {
       logDiagnostic('[CONTROL-HELPER] No helper answered on 127.0.0.1:8765-8785 of this PC. Start it with "Launch Helper", or allow this site to access local network devices in the browser.', 'WARN');
     }
   }
+  renderEmergencyStopNotice(Boolean(route.authorized && route.health && route.health.emergencyStop === true));
   if (route.mode !== 'direct' && route.mode !== 'proxy') {
     return false;
   }
@@ -752,7 +924,9 @@ async function checkControlHelperRunning(force = false) {
         logDiagnostic('[CONTROL-HELPER] Helper access approved.', 'INFO');
         return checkControlHelperRunning(true);
       }
-      showToast('The helper did not allow this site. Click "Launch Helper" to ask again.', 'error');
+      showToast(outcome.retryAfterSeconds > 0
+        ? `You refused this site in the helper window. You can be asked again in ${outcome.retryAfterSeconds} s.`
+        : 'The helper did not allow this site. Click "Launch Helper" to ask again.', 'error', HelperNoticeMs);
       logDiagnostic('[CONTROL-HELPER] Helper access was refused or timed out.', 'ERROR');
     }
     return false;
@@ -770,6 +944,7 @@ async function checkControlHelperRunning(force = false) {
         ? '⏹ Stop Background Screen Service'
         : '▶ Start Background Screen Service';
     }
+    renderBackgroundScreenNotice(data.nativeStream);
   }
   return true;
 }
@@ -785,21 +960,27 @@ function connectHelperWebSocket() {
   try {
     const helperSocket = new WebSocket(getHelperWsUrl());
     helperWs = helperSocket;
+    let wasOpen = false;
     helperSocket.onopen = () => {
+      wasOpen = true;
       logDiagnostic('[CONTROL-HELPER] Connected to local helper via WebSocket.', 'INFO');
       updateHelperUIState(true);
       // (Re)connected while a controller is active: the helper only streams its clipboard to connections that subscribed.
       reconcileClipboardSubscription();
     };
     helperSocket.onmessage = (event) => {
-      handleHelperClipboardFrame(event.data);
+      handleHelperFrame(event.data);
     };
     helperSocket.onclose = () => {
       // A socket that was already replaced must not clear the reference to its successor.
-      if (helperWs === helperSocket) {
+      const isCurrent = helperWs === helperSocket;
+      if (isCurrent) {
         helperWs = null;
       }
       reconcileClipboardSubscription();
+      if (isCurrent && wasOpen) {
+        markHelperLost(); // one that never opened is a browser that blocks it; input then goes over HTTP
+      }
     };
     helperSocket.onerror = () => {
       // Will fallback to HTTP POST if WebSocket connection drops
@@ -841,7 +1022,7 @@ async function probeControlHelper(autoLaunch = false) {
         setTimeout(pollNext, pollIntervals[attempt]);
       } else {
         helperCheckInProgress = false;
-        updateHelperUIState(false);
+        reportHelperMissing();
       }
     };
     setTimeout(pollNext, pollIntervals[0]);
@@ -849,7 +1030,14 @@ async function probeControlHelper(autoLaunch = false) {
   }
 
   helperCheckInProgress = false;
+  reportHelperMissing();
+}
+
+function reportHelperMissing() {
   updateHelperUIState(false);
+  if (activeControllerId) {
+    markHelperLost(); // somebody is moving the mouse and nothing happens
+  }
 }
 
 let helperHttpQueue = Promise.resolve();
@@ -860,8 +1048,14 @@ function flushHttpInput(inputEvent) {
     method: 'POST',
     headers: getHelperHeaders(true),
     body: JSON.stringify(inputEvent),
-    mode: getHelperFetchMode()
-  }).catch(() => {});
+    mode: getHelperFetchMode(),
+    keepalive: inputEvent.type === 'release_all' // it is also sent while the page is closing
+  }).then((res) => {
+    // 503/504: the server's proxy found no helper. 403 from the helper itself: it no longer allows this page.
+    if (res.status >= 500 || (res.status === 403 && helperTransport.isDirect())) {
+      markHelperLost();
+    }
+  }, markHelperLost);
 }
 
 // What a remote controller may do on this PC: pointer and keyboard only. Emergency stop belongs to the person sitting
@@ -873,11 +1067,14 @@ const ControllerEventTypes = new Set([
 
 /**
  * Let go of every key and mouse button the remote controller may be holding. The server cannot do this on a hosted
- * deployment (it has no helper), so the page that owns the helper does it when the controller leaves or drops.
+ * deployment (it has no helper), so the page that owns the helper does it when the controller leaves or drops. It does not
+ * depend on the switch: switching remote control off is one of the moments when something may still be held.
  */
 function releaseHostInputs() {
-  if (controlToggle && controlToggle.checked) {
-    forwardInputToLocalHelper({ type: 'release_all' });
+  const isHelperKnown = helperTransport.isDirect() ||
+    (helperTransport.canRelayThroughServer() && socket && socket.connected && hasJoinedRoom);
+  if (isHelperKnown && helperTransport.authorized) {
+    deliverToHelper({ type: 'release_all' });
   }
 }
 
@@ -887,6 +1084,14 @@ function forwardInputToLocalHelper(inputEvent) {
   }
   if (typeof inputEvent.type !== 'string' || !ControllerEventTypes.has(inputEvent.type) ||
     (inputEvent.type === 'text' && (typeof inputEvent.text !== 'string' || inputEvent.text.length > 1000))) {
+    return;
+  }
+  // The helper reads flat JSON: an object inside an allowed event could smuggle in a second "type" that is not allowed.
+  deliverToHelper(Object.fromEntries(Object.entries(inputEvent).filter(([, value]) => typeof value !== 'object')));
+}
+
+function deliverToHelper(inputEvent) {
+  if (isHelperLost) {
     return;
   }
 
@@ -1022,10 +1227,10 @@ function handleViewerClipboardMessage(rawMessage, controllerId) {
 }
 
 /**
- * Helper -> controller. Everything the helper says that is not a valid clipboard chunk is ignored here.
+ * Everything the helper says: its own state, and clipboard chunks for the controller.
  * @param {*} data WebSocket frame payload.
  */
-function handleHelperClipboardFrame(data) {
+function handleHelperFrame(data) {
   if (typeof data !== 'string') {
     return;
   }
@@ -1035,7 +1240,11 @@ function handleHelperClipboardFrame(data) {
   } catch {
     return;
   }
-  if (!parsed || parsed.type !== ClipboardMessageType) {
+  if (!parsed) {
+    return;
+  }
+  if (parsed.type !== ClipboardMessageType) {
+    handleHelperStatusFrame(parsed);
     return;
   }
   const message = sanitizeClipboardMessage(parsed);
@@ -1082,6 +1291,17 @@ function reconcileClipboardSubscription() {
     clipboardSubscribedController = wanted;
     logDiagnostic('[CLIPBOARD] Clipboard sync enabled: the helper streams host clipboard changes to the controller.', 'INFO');
   }
+}
+
+/** After (re)joining: the lease may have outlived this page's connection, and only its holder's input is let through. */
+function adoptController(controlState) {
+  const previousControllerId = activeControllerId;
+  activeControllerId = (controlState && controlState.controllerId) || null;
+  clipboardControllerOnline = Boolean(activeControllerId && !controlState.inGrace);
+  if (previousControllerId && previousControllerId !== activeControllerId) {
+    releaseHostInputs();
+  }
+  reconcileClipboardSubscription();
 }
 
 function updateControlUIState(data = {}) {
@@ -1152,6 +1372,8 @@ function updateControlUIState(data = {}) {
   probeControlHelper(false);
 }
 
+const HandoverTimeoutMs = 60000; // the first time, the person at the PC has to allow this server in a window of the service
+
 // While live, control requests must name the room that is streamed, whatever the input fields say.
 function getControlRoomId() {
   if (isStreamingRequested && activeRoomId) {
@@ -1215,9 +1437,36 @@ function requestControlEnable(enabled, { keepSessionPin = false } = {}) {
   }
 }
 
+/**
+ * On opening the page: tell the user when this PC already streams in the background. Only for a PC where a helper answered
+ * before, because looking for one makes the browser ask for access to the local network.
+ */
+async function showRunningBackgroundService() {
+  if (!localStorage.getItem(HelperStoredPortKey)) {
+    return;
+  }
+  const route = await helperTransport.detect();
+  const native = route.authorized && route.health ? route.health.nativeStream : null;
+  renderEmergencyStopNotice(Boolean(route.authorized && route.health && route.health.emergencyStop === true));
+  if (native && native.running) {
+    nativeScreenServiceRunning = true;
+    renderBackgroundScreenNotice(native);
+  }
+}
+
 function setupRemoteControlHandlers() {
+  showRunningBackgroundService().catch(() => {});
+  const btnResetEmergencyStop = document.getElementById('btnResetEmergencyStop');
+  if (btnResetEmergencyStop) {
+    btnResetEmergencyStop.addEventListener('click', () => {
+      resumeRemoteInput().catch((err) => showToast(`Helper error: ${err.message}`, 'error', HelperNoticeMs));
+    });
+  }
   if (controlToggle) {
     controlToggle.addEventListener('change', () => {
+      if (!controlToggle.checked) {
+        releaseHostInputs(); // before the server hears of it: it relays nothing to a helper once control is off
+      }
       requestControlEnable(controlToggle.checked);
       // Switching remote control off must stop the helper's clipboard stream at once.
       reconcileClipboardSubscription();
@@ -1288,6 +1537,90 @@ function buildIceUrlsForHelper(iceServers) {
   return out;
 }
 
+/** The Control PIN on this page also works for the background service, which has no window to show one. */
+function ensureControlPin() {
+  if (!controlPinDisplay) {
+    return '';
+  }
+  if (!/^\d{6}$/.test(controlPinDisplay.value)) {
+    controlPinDisplay.value = String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000);
+  }
+  return controlPinDisplay.value;
+}
+
+function postNativeStream(path, isHandover) {
+  const roomId = isHandover ? activeRoomId : ((roomIdInput && roomIdInput.value.trim()) || 'desktop-host');
+  const pin = isHandover ? activePin : ((accessPinInput && accessPinInput.value.trim()) || activePin || '123456');
+  return fetch(getHelperHttpUrl(path), {
+    method: 'POST',
+    mode: getHelperFetchMode(),
+    headers: getHelperHeaders(true),
+    body: JSON.stringify({
+      serverUrl: getServerUrlForHelper(),
+      roomId,
+      pin,
+      iceUrls: buildIceUrlsForHelper(cachedIceServers),
+      fps: 30,
+      bitrateBps: 4000000,
+      autoStart: true,
+      controlPin: ensureControlPin(),
+      senderToken: isHandover ? activeSenderToken : ''
+    })
+  }).then(async (res) => {
+    const data = await res.json().catch(() => ({}));
+    return Boolean(res.ok && data.success);
+  });
+}
+
+/**
+ * Let the background service of this PC take this page's place in the room. It replaces the page in one step, so
+ * viewers keep their place, the Control PIN stays the same and whoever is in control stays in control.
+ * @returns {Promise<boolean>} false when it did not happen; this page then keeps streaming
+ */
+async function handOverToBackgroundService() {
+  const native = helperTransport.lastHealth ? helperTransport.lastHealth.nativeStream : null;
+  if (!native || !native.handover) {
+    // An older helper only joins a free room: leave first and give it time to notice.
+    if (!(await postNativeStream('/screen/prepare', true))) {
+      return false;
+    }
+    stopSession();
+    await new Promise((resolve) => setTimeout(resolve, 3500));
+    showToast('Install the latest Control Helper: it takes over without interrupting the viewers.', 'info');
+  } else {
+    const replaced = new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), HandoverTimeoutMs);
+      finishHandover = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+    });
+    showToast('Handing the stream to the background service. If a window asks for permission on this PC, choose Yes.', 'info', 8000);
+    const isAccepted = await postNativeStream('/screen/start', true).catch(() => false);
+    const isReplaced = isAccepted && await replaced;
+    finishHandover = null;
+    if (!isReplaced) {
+      await stopNativeScreenService().catch(() => {}); // it must not take the room later, when nobody expects it
+      return false;
+    }
+  }
+  nativeScreenServiceRunning = true;
+  if (btnNativeScreenService) {
+    btnNativeScreenService.textContent = '⏹ Stop Background Screen Service';
+  }
+  renderBackgroundScreenNotice({ roomId: currentRoomId || (roomIdInput && roomIdInput.value.trim()) });
+  return true;
+}
+
+  const btnStopBackgroundScreen = document.getElementById('btnStopBackgroundScreen');
+  if (btnStopBackgroundScreen) {
+    btnStopBackgroundScreen.addEventListener('click', () => {
+      stopNativeScreenService()
+        .then((ok) => showToast(ok ? 'Background streaming stopped.' : 'The helper did not stop the stream.', ok ? 'info' : 'error'))
+        .catch((err) => showToast(`Helper error: ${err.message}`, 'error'));
+    });
+  }
+
   if (btnNativeScreenService) {
     btnNativeScreenService.addEventListener('click', async () => {
       try {
@@ -1295,42 +1628,21 @@ function buildIceUrlsForHelper(iceServers) {
           return;
         }
         if (nativeScreenServiceRunning) {
-          const res = await fetch(getHelperHttpUrl('/screen/stop'), {
-            method: 'POST',
-            headers: getHelperHeaders(false),
-            mode: getHelperFetchMode()
-          });
-          if (res.ok) {
-            nativeScreenServiceRunning = false;
-            btnNativeScreenService.textContent = '▶ Start Background Screen Service';
+          if (await stopNativeScreenService()) {
             showToast('Background Screen Service stopped.', 'info');
           }
-        } else {
+        } else if (isStreamingActive()) {
+          const isHandedOver = await handOverToBackgroundService();
+          showToast(isHandedOver ? 'The background service streams this screen now. You can close this page.'
+            : 'The background service could not take over. This page keeps streaming.', isHandedOver ? 'success' : 'error');
+        } else if (await postNativeStream('/screen/start', false)) {
+          nativeScreenServiceRunning = true;
+          btnNativeScreenService.textContent = '⏹ Stop Background Screen Service';
           const roomId = (roomIdInput && roomIdInput.value.trim()) || 'desktop-host';
-          const pin = (accessPinInput && accessPinInput.value.trim()) || activePin || '123456';
-          const iceUrls = buildIceUrlsForHelper(cachedIceServers);
-          const res = await fetch(getHelperHttpUrl('/screen/start'), {
-            method: 'POST',
-            mode: getHelperFetchMode(),
-            headers: getHelperHeaders(true),
-            body: JSON.stringify({
-              serverUrl: getServerUrlForHelper(),
-              roomId,
-              pin,
-              iceUrls,
-              fps: 30,
-              bitrateBps: 4000000,
-              autoStart: true
-            })
-          });
-          const data = await res.json().catch(() => ({}));
-          if (res.ok && data.success) {
-            nativeScreenServiceRunning = true;
-            btnNativeScreenService.textContent = '⏹ Stop Background Screen Service';
-            showToast(`Background Screen Service streaming room "${roomId}".`, 'success');
-          } else {
-            showToast('Failed to start Background Screen Service.', 'error');
-          }
+          renderBackgroundScreenNotice({ roomId });
+          showToast(`Background Screen Service streaming room "${roomId}". Control PIN: ${ensureControlPin()}`, 'success', 8000);
+        } else {
+          showToast('Failed to start Background Screen Service.', 'error');
         }
       } catch (err) {
         showToast(`Helper error: ${err.message}`, 'error');
@@ -1344,42 +1656,14 @@ function buildIceUrlsForHelper(iceServers) {
         if (!(await ensureHelperRoute())) {
           return;
         }
-        // Persist native Background Screen Service config (autoStart: true) BEFORE tscon runs,
-        // so the Console session worker starts streaming cleanly once RDP transfers to Console.
+        await checkControlHelperRunning(true); // which abilities this helper has, and what it streams now
         if (isStreamingActive() && sourceSelect && sourceSelect.value === 'screen') {
-          // Always refresh host-stream.json (even if the helper reports "running"): a stale config from an earlier
-          // session (old tunnel URL) otherwise keeps the native sender stuck on a dead server address.
-          const roomId = (roomIdInput && roomIdInput.value.trim()) || currentRoomId || 'desktop-host';
-          const pin = (accessPinInput && accessPinInput.value.trim()) || activePin || '123456';
-          const iceUrls = buildIceUrlsForHelper(cachedIceServers);
-          const prepRes = await fetch(getHelperHttpUrl('/screen/prepare'), {
-            method: 'POST',
-            mode: getHelperFetchMode(),
-            headers: getHelperHeaders(true),
-            body: JSON.stringify({
-              serverUrl: getServerUrlForHelper(),
-              roomId,
-              pin,
-              iceUrls,
-              fps: 30,
-              bitrateBps: 4000000,
-              autoStart: true
-            })
-          });
-          const prepData = await prepRes.json().catch(() => ({}));
-          if (!prepRes.ok || !prepData.success) {
+          if (!(await handOverToBackgroundService())) {
             // Never drop the RDP session while nothing is able to keep the stream alive afterwards.
-            showToast('Could not hand the stream to the native screen service. RDP session left connected.', 'error');
+            showToast('Could not hand the stream to the background service. The RDP session stays connected and this page keeps streaming.', 'error');
             return;
           }
-          nativeScreenServiceRunning = true;
-          if (btnNativeScreenService) {
-            btnNativeScreenService.textContent = '⏹ Stop Background Screen Service';
-          }
-          // The native sender (started by the helper from the saved config) is refused while this page still holds
-          // the sender slot and retries every few seconds; leaving the room hands the slot over.
-          stopSession();
-          await new Promise((resolve) => setTimeout(resolve, 3500));
+          await new Promise((resolve) => setTimeout(resolve, 1500)); // let the first pictures out before the display changes
         }
         const res = await fetch(getHelperHttpUrl('/rdp/disconnect-to-console'), {
           method: 'POST',
@@ -2747,7 +3031,14 @@ if (viewerPeers.size > 0) {
     }
     if (!response || !response.success) {
       const errMsg = response ? response.error : 'Connection to room failed';
-      if (stopOnPermanentJoinError(response)) {
+      if (response && response.code === 'SENDER_BUSY' && await takeRoomBackFromBackgroundService(generation)) {
+        if (isCurrentSession(generation)) {
+          updateStatus('connecting', 'Taking the room back...');
+          scheduleAutoRejoin(1000);
+        }
+        return;
+      }
+      if (!isCurrentSession(generation) || stopOnPermanentJoinError(response)) {
         return;
       }
       showError(errMsg);
@@ -2771,6 +3062,7 @@ if (viewerPeers.size > 0) {
     broadcastBatteryToViewers();
 
     showSharePanels(roomId, pin);
+    adoptController(response.controlState);
 
     if (controlToggle && controlToggle.checked) {
       probeControlHelper(true);
@@ -2905,7 +3197,13 @@ async function rejoinRoomAsSender() {
 
     if (!response || !response.success) {
       const errMsg = response ? response.error : 'Connection to room failed';
-      if (stopOnPermanentJoinError(response)) {
+      if (response && response.code === 'SENDER_BUSY' && await takeRoomBackFromBackgroundService(generation)) {
+        if (isCurrentSession(generation)) {
+          scheduleAutoRejoin(1000);
+        }
+        return;
+      }
+      if (!isCurrentSession(generation) || stopOnPermanentJoinError(response)) {
         return;
       }
       logDiagnostic(`[AutoReconnect] Rejoin room failed: ${errMsg}. Retrying in 3 seconds...`, 'WARN');
@@ -2917,6 +3215,7 @@ async function rejoinRoomAsSender() {
     hasJoinedRoom = true;
     rememberSenderToken(activeRoomId, response.senderToken);
     seedViewerQuality(response);
+    adoptController(response.controlState);
     if (controlToggle && controlToggle.checked && !(response.controlState && response.controlState.enabled)) {
       // The server forgets remote control when it notices the sender leaving; this page still shows it as switched on.
       requestControlEnable(true, { keepSessionPin: true });
@@ -3267,6 +3566,7 @@ function setupSocketListeners() {
     logDiagnostic(`[SOCKET] Disconnected from signaling server (${reason})`, 'WARN');
     isRejoining = false;
     stopStatsPolling();
+    releaseHostInputs(); // the direct connections end below, so nobody could lift a held key any more
     if (isStreamingRequested) {
       logDiagnostic(`[AutoReconnect] Unexpected disconnection (${reason}). Auto-reconnecting in background...`, 'WARN');
       updateStatus('connecting', 'Connection Lost - Reconnecting...');
@@ -3290,6 +3590,10 @@ function setupSocketListeners() {
       evictedSocket.disconnect();
     }
     socket = null;
+    if (finishHandover) {
+      finishHandover();
+      return;
+    }
     showError('Another sender joined this room and replaced this one. Close the other sender page, or use a different Room ID, then press Start again.');
   });
 
@@ -3481,7 +3785,13 @@ function setupSocketListeners() {
 
   socket.on('control:controller-joined', (data) => {
     logDiagnostic(`[CONTROL] Controller joined: ${data.controllerId} (reconnected: ${Boolean(data.reconnected)})`, 'INFO');
+    if (activeControllerId && activeControllerId !== data.controllerId) {
+      releaseHostInputs(); // the same viewer on a new connection; what it held on the old one is never lifted
+    }
     activeControllerId = data.controllerId;
+    if (isHelperLost) {
+      announceHelperState(false);
+    }
     clipboardControllerOnline = true;
     reconcileClipboardSubscription();
     updateControlUIState({
@@ -3533,6 +3843,9 @@ function setupSocketListeners() {
   });
 
   socket.on('control:state', (data) => {
+    if (data.enabled && data.senderId && data.senderId !== socket.id) {
+      return; // another camera of this studio room is the PC under control
+    }
     if (typeof data.enabled === 'boolean' && controlToggle) {
       controlToggle.checked = data.enabled;
     }
@@ -3540,6 +3853,8 @@ function setupSocketListeners() {
       activeControllerId = data.controllerId;
     } else if (data.hasController === false) {
       activeControllerId = null;
+    }
+    if (data.enabled === false || data.hasController === false) {
       releaseHostInputs();
     }
     if (data.hasController === false) {
@@ -3827,6 +4142,7 @@ function stopTunnelFrameLoop() {
 }
 
 function stopSession() {
+  releaseHostInputs(); // first, while every way to the helper is still open
   clearInfo();
   roomViewerCount = null;
   // Leaving the room ends the lease: the helper must stop streaming its clipboard.

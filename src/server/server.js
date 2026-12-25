@@ -19,6 +19,7 @@ import QRCode from 'qrcode';
 import { embeddedAssets } from './embedded-assets.js';
 import { MdnsBeacon } from './mdns-beacon.js';
 import { VcamShmBridge } from './vcam-shm-bridge.js';
+import { resolveHelperPort } from './control-bridge.js';
 import { RtspServer } from './rtsp-server.js';
 import { AccessPinGuard } from './access-pin-guard.js';
 import { getAppVersion } from './version.js';
@@ -158,33 +159,13 @@ export function createServer(config, logger) {
     });
   });
 
-  function resolveHelperPort() {
-    let port = config.controlHelperPort || 8765;
-    const candidates = [
-      path.join(process.env.ProgramData || 'C:\\ProgramData', 'LanCamera', 'helper-port.json'),
-      path.join(process.env.LOCALAPPDATA || '', 'LanCamera', 'helper-port.json')
-    ];
-    for (const filePath of candidates) {
-      try {
-        if (filePath && fs.existsSync(filePath)) {
-          const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-          if (parsed && typeof parsed.port === 'number' && parsed.port > 0 && parsed.port <= 65535) {
-            port = parsed.port;
-            break;
-          }
-        }
-      } catch {}
-    }
-    return port;
-  }
-
   function proxyToLocalHelper(method, helperPath, payloadObj, res, timeoutMs = 2000) {
     // A hosted/remote server has no helper on its own loopback; the browser reaches the user's helper directly.
     if (config.hosted || config.enableControlBridge === false) {
       res.status(503).json({ status: 'unavailable', running: false, reason: 'No helper runs on the server machine. The browser connects to the helper on its own PC.' });
       return;
     }
-    const port = resolveHelperPort();
+    const port = resolveHelperPort(config.controlHelperPort || 8765);
     const bodyStr = payloadObj ? JSON.stringify(payloadObj) : '';
     const req = http.request({
       hostname: '127.0.0.1',
@@ -234,7 +215,7 @@ export function createServer(config, logger) {
 
   // Dynamic native helper port discovery
   app.get('/api/helper-info', (req, res) => {
-    res.status(200).json({ port: resolveHelperPort() });
+    res.status(200).json({ port: resolveHelperPort(config.controlHelperPort || 8765) });
   });
 
   // Same-origin proxy for native helper (avoids Chromium Private Network Access / loopback CORS blocks on HTTPS/zrok)
@@ -246,6 +227,12 @@ export function createServer(config, logger) {
 
   app.post('/api/helper/input', helperJsonParser, (req, res) => {
     if (!requireHelperPin(req, res)) return;
+    // The emergency stop belongs to the person at the PC, and the access PIN does not prove that: every viewer has it.
+    // The whole body is searched because the helper reads flat JSON and would also find a nested "type".
+    if (/"(reset_)?emergency_stop"/.test(JSON.stringify(req.body || {}))) {
+      res.status(403).json({ status: 'error', error: 'emergency_stop_is_local_only' });
+      return;
+    }
     proxyToLocalHelper('POST', '/input', req.body || {}, res);
   });
 

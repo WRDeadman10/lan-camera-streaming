@@ -102,11 +102,19 @@ Version: `package.json` is 1.0.45.
   - Verified embedded asset generation with 23 embedded files (`npm run build:assets`).
 - **Not verified:** Live manual end-to-end chat across two physical devices on separate Wi-Fi networks.
 
+## Modified files (2026-12-25: ADR-059 remote control and RDP audit)
+
+- `remote-control-helper` (branch `fix/rdp-handover-and-control`): `WebRtcSender` (join by token, lease check, eviction, repair), `ServiceHost` (keepScreen, user helper, server approval, request owner), `LoopbackServer`, `main.cpp` (hook, DPI), `InputInjector`, `SafetyManager`, `KeycodeMapper`, `ScreenCapturer`, `H264Encoder` (rotation), `HostStreamConfig.h`, `DataPaths.h`.
+- `signaling.js`, `remote-control-manager.js`, `control-bridge.js`, `server.js`; `sender.js` (`handOverToBackgroundService`, `takeRoomBackFromBackgroundService`), `viewer.js`, `mobile-control.js`, `ui-utils.js`, `sender.html`.
+- Screen capture fails with 0x80070005 for a helper started from the Claude desktop app; start it from a normal terminal to test it.
+- `npm test`: 675 tests pass. `dist/control-helper-setup.exe` was rebuilt; the standalone exe was not.
+- Next recommended: the live checks of P4.31.
+
 ## Modified files (2026-12-25: ADR-057 virtual camera frame rate, ADR-058 UX audit)
 
 - New `src/public/js/vcam-worker.js`, `vcam-uploader.js`, `vcam-pump.js`, `background-timer.js`; `signaling.js` (`syncMjpegDemand`), `server.js` (late frames), `vcam-shm-bridge.js` (no queue). `vcam` submodule: branch `fix/directshow-frame-rate`, not pushed.
 - UX: `viewer.js`/`viewer.html`, `mobile-control.js`, `zoom-controller.js`, `sender.js`/`sender.html`, `camera-manager.js`, `chat.js`, `ui-utils.js` (`openModal`, `closeModal`, `showInfo(message, timeoutMs)`), `index.html`, `style.css`.
-- Tests: `vcam-uploader`, `viewer-ux`, `sender-ux`, `shared-ux` (new). `npm test`: 641 tests pass.
+- Tests: `vcam-uploader`, `viewer-ux`, `sender-ux`, `shared-ux` (new).
 - Push the `vcam` branch before the parent branch, otherwise the submodule pointer cannot be fetched. The standalone exe and the driver installer have not been rebuilt.
 - Next recommended: deploy to the hosted server, check the webcam in Teams or Zoom with the viewer tab covered, then the live checks of P4.30.
 

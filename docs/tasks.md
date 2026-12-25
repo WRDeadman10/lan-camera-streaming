@@ -718,6 +718,16 @@ Decision: **ADR-025**.
 - [x] `tests/release-downloads.test.js` (11 tests); existing download tests pin `DOWNLOADS_FROM_GITHUB=false`. Live check against GitHub: both routes answer 302 to the 1.0.46 assets and the followed download is 200.
 - [ ] Browser check of the viewer "Download Driver" link (hidden iframe following the redirect) in real Chrome.
 
+### P4.31 — Remote Control and RDP Audit (ADR-059)
+- [x] Hand-over page -> background service -> page without losing viewers, control or PIN; checked with the real helper and Chrome (`tests/remote-control-flow.test.js` covers the server and page part).
+- [x] 34 verified findings in helper, service, server and pages (input, stuck keys, permissions, reconnects); the open parts are listed below.
+- [x] `tests/signaling-control.test.js` no longer writes its test password into the user's real `control-auth.json`.
+- [ ] With `ENABLE_CONTROL_BRIDGE=true` anyone with the access PIN can send input through `/api/helper/input` without the Control PIN (off by default).
+- [ ] Install the new `control-helper-setup.exe` (UAC) and check on the PC: approval dialog, "Disconnect RDP (Keep Screen)", RDP again and close, lock screen, UAC prompt.
+- [ ] Portrait monitor and mixed-DPI input on real hardware.
+- [ ] Create the MttVDD device for PCs without a monitor (needs a decision: it adds a display to the PC).
+- [ ] Set `HOSTED=true` on the hosted server: it reports `hosted: false`, so pages look for a server on the user's own PC and the PIN limits see one address for everybody.
+
 ### P4.30 — UX Audit of Hub, Sender and Viewer (ADR-058)
 - [x] 117 findings fixed: join, waiting and error states, fullscreen and remote control, phone layout, share card, live settings, wording, accessibility.
 - [x] Tests: `tests/viewer-ux.test.js`, `tests/sender-ux.test.js`, `tests/shared-ux.test.js` (real page scripts under jsdom).

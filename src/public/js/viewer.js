@@ -106,12 +106,20 @@ const ControlEndMessageMs = 6000;
 const ControlEndReasons = {
   revoked_by_host: 'The sender ended your remote control.',
   control_disabled: 'The sender turned off remote control.',
-  sender_disconnected: 'Remote control ended because the sender disconnected.'
+  sender_disconnected: 'Remote control ended because the sender disconnected.',
+  camera_switched: 'Remote control ended because another camera was selected.',
+  not_resumed: 'Remote control ended with the lost connection. Request it again to continue.'
 };
+const HostHelperDownText = 'The control helper on the remote PC is not answering. Your mouse and keyboard have no effect until it is back.';
 
 let isControlActive = false;
 let controllerToken = null; // proves to the server that this page held the control lease (reconnect grace period)
-let resumableControllerToken = null; // kept while the connection is down, used once after rejoining
+let resumableControllerToken = null; // kept from a lost connection until the server gave the lease back or refused for good
+let isHostHelperDown = false;
+let controlPeerViewerId = null; // our socket id when the media connection was made; the sender knows its control channel by it
+let isDirectControlLost = false;
+const LeaseResumeTimeoutMs = 8000;
+const LeaseResumeRetryMs = 2000;
 let connectedSenderId = null; // sender whose offer the current media connection belongs to
 const JoinTimeoutMs = 10000;
 let viewerRejoinTimer = null;
@@ -919,6 +927,15 @@ function setupSocketListeners() {
     updateControlUIState();
   });
 
+  socket.on('control:helper-state', (data) => {
+    if (!isControlActive || !data || isHostHelperDown === !data.available) {
+      return;
+    }
+    isHostHelperDown = !data.available;
+    showToast(isHostHelperDown ? HostHelperDownText : 'The control helper on the remote PC is back.', isHostHelperDown ? 'warn' : 'success', ControlEndMessageMs);
+    showControlActiveInfo();
+  });
+
   socket.on('control:revoked', (data) => {
     if (isControlActive) {
       releaseControlLocally();
@@ -1010,6 +1027,7 @@ function createViewerPeer(iceServers, senderId) {
     },
     onConnectionStateChange: (state) => {
       logDiagnostic(`[P2P] Peer connection state: ${state}`, 'INFO');
+      followDirectControlPath(state);
       if (state === 'connected') {
         hideOverlay();
         updateStatus('live', 'Live Feed');
@@ -1079,6 +1097,8 @@ function createViewerPeer(iceServers, senderId) {
     }
   });
 
+  controlPeerViewerId = socket.id;
+  isDirectControlLost = false;
   webrtcPeer.createPeerConnection();
 
   // Flush any remote candidates that arrived before peer was ready
@@ -1209,6 +1229,22 @@ function createViewerPeer(iceServers, senderId) {
         hideOverlay();
       }
       isSenderStopped = false;
+      return;
+    }
+    if (data && data.replaced) {
+      // The same sender continues on another connection (page reload, network change, or its PC's background service).
+      // The server keeps the control lease, so control goes on as soon as the new picture arrives.
+      logDiagnostic('[ROOM] The sender continues on a new connection.', 'INFO');
+      if (isControlActive) {
+        sendControlInput({ type: 'release_all' });
+        sendInputOverSocket({ type: 'release_all' }); // the direct channel ends at the connection that was replaced
+      }
+      clearSenderMedia();
+      isHostHelperDown = false;
+      isSenderStopped = false;
+      isSenderGone = false;
+      updateStatus('connecting', 'Sender is reconnecting...');
+      showWaitingOverlay(true);
       return;
     }
     logDiagnostic('[ROOM] Sender left the room.', 'INFO');
@@ -1481,6 +1517,10 @@ btnFullscreen.addEventListener('click', () => {
 const hudKeyboardPill = document.getElementById('hudKeyboardPill');
 
 function showControlActiveInfo() {
+  if (isHostHelperDown) {
+    showInfo(HostHelperDownText);
+    return;
+  }
   const isTouchDevice = matchesMedia('(pointer: coarse)');
   showInfo(`Remote control active. Press Release${isTouchDevice ? '' : ' or Ctrl+Alt+Shift+Q'} to stop.`);
 }
@@ -2024,7 +2064,8 @@ function submitControlRequest(credentialOverride = null) {
 
   socket.emit('control:request-lease', {
     roomId: currentRoomId,
-    credential
+    credential,
+    controllerToken: resumableControllerToken || undefined
   }, (response) => {
     if (response && response.success) {
       if (controlCredentialInput) {
@@ -2053,7 +2094,9 @@ function submitControlRequest(credentialOverride = null) {
 
 function activateControlLease(response) {
   isControlActive = true;
+  isHostHelperDown = false;
   controllerToken = response.controllerToken || null;
+  resumableControllerToken = null;
   startClipboardSync();
   setViewTransformsLocked(true);
   updateControlUIState();
@@ -2098,18 +2141,36 @@ function showControlEnded(message) {
  */
 function resumeControlLease() {
   const token = resumableControllerToken;
-  resumableControllerToken = null;
-  if (!token || !isHostControlEnabled || !socket || !currentRoomId) {
-    exitAutoFullscreen();
+  if (!token || isControlActive) {
     return;
   }
-  socket.emit('control:request-lease', { roomId: currentRoomId, credential: '', controllerToken: token }, (response) => {
-    if (response && response.success) {
+  const giveUp = () => {
+    resumableControllerToken = null;
+    logDiagnostic('[CONTROL] The control lease could not be resumed; request control again.', 'WARN');
+    exitAutoFullscreen();
+    showControlEnded(ControlEndReasons.not_resumed);
+  };
+  if (!isHostControlEnabled) {
+    giveUp(); // the server ends the lease when the sender switches control off or leaves
+    return;
+  }
+  const isObsolete = () => resumableControllerToken !== token || isControlActive || !isViewerSessionActive;
+  socket.timeout(LeaseResumeTimeoutMs).emit('control:request-lease', { roomId: currentRoomId, credential: '', controllerToken: token }, (timeoutError, response) => {
+    if (isObsolete()) {
+      return;
+    }
+    if (timeoutError || !response) {
+      // No answer is not a refusal. After another reconnect the rejoin asks again by itself.
+      setTimeout(() => {
+        if (!isObsolete() && socket.connected) {
+          resumeControlLease();
+        }
+      }, LeaseResumeRetryMs);
+    } else if (response.success) {
       activateControlLease(response);
       syncKeyboardLock();
     } else {
-      logDiagnostic('[CONTROL] The control lease could not be resumed; request control again.', 'WARN');
-      exitAutoFullscreen();
+      giveUp();
     }
   });
 }
@@ -2124,6 +2185,7 @@ function releaseControl() {
 function releaseControlLocally({ keepFullscreen = false } = {}) {
   if (isControlActive) {
     isControlActive = false;
+    isHostHelperDown = false;
     // Every path that ends control (release, revoke, host disabled, sender left, disconnect, leave, unload) ends up here.
     stopClipboardSync();
     syncKeyboardLock();
@@ -2146,7 +2208,7 @@ const clipboardTransport = createClipboardTransport({
   routes: [
     {
       name: 'datachannel',
-      isAvailable: () => Boolean(webrtcPeer && webrtcPeer.isControlDataChannelOpen()),
+      isAvailable: isDirectControlUsable,
       send: (message) => webrtcPeer.sendControlInput(message),
       getBufferedAmount: () => webrtcPeer.getControlBufferedAmount()
     },
@@ -2218,21 +2280,104 @@ const pasteGate = new PasteGate({
   log: (message, level) => logDiagnostic(message, level)
 });
 
+// Pause and Ctrl+Alt+Shift+Escape are the emergency stop of the person at the remote PC, so they never come from here.
+const EmergencyStopKeyNames = ['Control', 'Alt', 'Shift', 'Escape'];
+const heldKeyCodes = new Set();
+const heldMouseButtons = new Set();
+
+function isEmergencyStopInput(event) {
+  if (typeof event.code !== 'string') {
+    return false;
+  }
+  if (event.code === 'Pause') {
+    return true;
+  }
+  // Whichever of the four keys comes last completes the shortcut.
+  const isDown = (name) => [event.code, ...heldKeyCodes].some((code) => code.startsWith(name));
+  return event.type !== 'key_up' && EmergencyStopKeyNames.some((name) => event.code.startsWith(name)) && EmergencyStopKeyNames.every(isDown);
+}
+
+function trackHeldInput(event) {
+  if (event.type === 'release_all') {
+    heldKeyCodes.clear();
+    heldMouseButtons.clear();
+  } else if (event.type === 'key_down') {
+    heldKeyCodes.add(event.code);
+  } else if (event.type === 'key_up') {
+    heldKeyCodes.delete(event.code);
+  }
+}
+
 function sendControlInput(event) {
   if (!isControlActive && event.type !== 'release_all') {
     return;
   }
+  if (isEmergencyStopInput(event)) {
+    return;
+  }
+  trackHeldInput(event);
   pasteGate.submit(event);
 }
 
+/** The sender accepts direct input only on the channel of the socket that holds the lease, so after a reconnect the old one is no use. */
+function isDirectControlUsable() {
+  return Boolean(webrtcPeer && webrtcPeer.isControlDataChannelUsable() && (!socket || !socket.connected || socket.id === controlPeerViewerId));
+}
+
+/**
+ * Keys and buttons that were held when the direct connection was lost: their "up" may be stuck in the dead channel, so
+ * they are lifted through the server. The same is done on the channel when it recovers, behind whatever it still delivers.
+ * @param {string} state connection state of the peer connection
+ */
+function followDirectControlPath(state) {
+  if (state === 'connected') {
+    if (isDirectControlLost && isControlActive) {
+      sendControlInput({ type: 'release_all' });
+    }
+    isDirectControlLost = false;
+  } else if (state === 'disconnected' || state === 'failed') {
+    if (!isDirectControlLost && isControlActive) {
+      sendControlInput({ type: 'release_all' });
+    }
+    isDirectControlLost = true;
+  }
+}
+
+// While the channel is congested only the newest pointer position is kept; it goes out before the next click or key.
+const ControlMoveBacklogBytes = 4096;
+const HeldBackMoveDelayMs = 50;
+let heldBackMove = null;
+let heldBackMoveTimer = null;
+
+function flushHeldBackMove() {
+  clearTimeout(heldBackMoveTimer);
+  heldBackMoveTimer = null;
+  const move = heldBackMove;
+  heldBackMove = null;
+  if (move && isControlActive) {
+    dispatchControlInput(move);
+  }
+}
+
 function dispatchControlInput(event) {
-  // Try WebRTC DataChannel first
-  if (webrtcPeer && webrtcPeer.isControlDataChannelOpen()) {
+  if (isDirectControlUsable()) {
+    if (event.type === 'mouse_move' && webrtcPeer.getControlBufferedAmount() > ControlMoveBacklogBytes) {
+      heldBackMove = event;
+      heldBackMoveTimer = heldBackMoveTimer || setTimeout(flushHeldBackMove, HeldBackMoveDelayMs);
+      return;
+    }
+    if (heldBackMove && event.type !== 'mouse_move') {
+      webrtcPeer.sendControlInput(heldBackMove);
+    }
+    heldBackMove = null;
     if (webrtcPeer.sendControlInput(event)) {
       return;
     }
   }
-  // Fallback to signaling socket
+  sendInputOverSocket(event);
+}
+
+function sendInputOverSocket(event) {
   if (socket && socket.connected && currentRoomId) {
     socket.emit('control:input', {
       roomId: currentRoomId,
@@ -2411,10 +2556,53 @@ function setupRemoteControlHandlers() {
       edgePanFrame = window.requestAnimationFrame(stepEdgePan);
     };
 
+    // Index in this list = e.button; the bit is the one in e.buttons. Buttons without an entry are not forwarded.
+    const MouseButtons = [
+      { bit: 1, name: 'left' },
+      { bit: 4, name: 'middle' },
+      { bit: 2, name: 'right' },
+      { bit: 8, name: 'mouse4' },
+      { bit: 16, name: 'mouse5' }
+    ];
+    let heldPointerId = null;
+
+    const sendButton = (e, type, button) => {
+      const coords = toHostCoords(e.clientX, e.clientY);
+      if (coords) {
+        sendPointerPosition(coords);
+      }
+      sendControlInput({
+        type,
+        button: button.name
+      });
+    };
+
+    const releaseHeldButtons = () => {
+      for (const button of heldMouseButtons) {
+        sendControlInput({ type: 'mouse_up', button: button.name });
+      }
+      heldMouseButtons.clear();
+    };
+
+    // The browser reports only the first button that goes down and the last one that comes up as pointerdown and
+    // pointerup; every button in between is a pointermove with other e.buttons.
+    const syncHeldButtons = (e) => {
+      for (const button of heldMouseButtons.size > 0 ? MouseButtons : []) {
+        const isDown = (e.buttons & button.bit) !== 0;
+        if (isDown && !heldMouseButtons.has(button)) {
+          heldMouseButtons.add(button);
+          sendButton(e, 'mouse_down', button);
+        } else if (!isDown && heldMouseButtons.delete(button)) {
+          sendButton(e, 'mouse_up', button);
+        }
+      }
+    };
+
     targetEl.addEventListener('pointermove', (e) => {
       if (!isControlActive || isTouchOrSynthetic(e)) {
         return;
       }
+      syncHeldButtons(e);
       pointerClientX = e.clientX;
       pointerClientY = e.clientY;
       if (edgePanFrame === null && isZoomedIn()) {
@@ -2438,23 +2626,6 @@ function setupRemoteControlHandlers() {
 
     targetEl.addEventListener('pointerleave', stopEdgePan);
 
-    const sendButton = (e, type) => {
-      const coords = toHostCoords(e.clientX, e.clientY);
-      let button = 'left';
-      if (e.button === 1) {
-        button = 'middle';
-      } else if (e.button === 2) {
-        button = 'right';
-      }
-      if (coords) {
-        sendPointerPosition(coords);
-      }
-      sendControlInput({
-        type,
-        button
-      });
-    };
-
     targetEl.addEventListener('pointerdown', (e) => {
       if (!isControlActive || isTouchOrSynthetic(e)) {
         return;
@@ -2464,7 +2635,21 @@ function setupRemoteControlHandlers() {
       if (document.activeElement && document.activeElement !== document.body) {
         document.activeElement.blur();
       }
-      sendButton(e, 'mouse_down');
+      heldMouseButtons.clear();
+      const button = MouseButtons[e.button];
+      if (!button) {
+        return;
+      }
+      if (typeof targetEl.setPointerCapture === 'function') {
+        try {
+          targetEl.setPointerCapture(e.pointerId); // a drag that leaves the picture still ends here
+        } catch (err) {
+          logDiagnostic(`[CONTROL] The mouse could not be captured: ${err.message}`, 'WARN');
+        }
+      }
+      heldPointerId = e.pointerId;
+      heldMouseButtons.add(button);
+      sendButton(e, 'mouse_down', button);
     });
 
     targetEl.addEventListener('pointerup', (e) => {
@@ -2472,7 +2657,27 @@ function setupRemoteControlHandlers() {
         return;
       }
       e.preventDefault();
-      sendButton(e, 'mouse_up');
+      const coords = heldMouseButtons.size > 0 ? toHostCoords(e.clientX, e.clientY) : null;
+      if (coords) {
+        sendPointerPosition(coords);
+      }
+      releaseHeldButtons();
+    });
+
+    // The pointer is gone without a pointerup. After a normal pointerup nothing is held any more and this does nothing.
+    for (const eventName of ['pointercancel', 'lostpointercapture']) {
+      targetEl.addEventListener(eventName, (e) => {
+        if (e.pointerId === heldPointerId) {
+          releaseHeldButtons();
+        }
+      });
+    }
+
+    // The side buttons would also go back and forward in the history of this browser.
+    targetEl.addEventListener('mouseup', (e) => {
+      if (isControlActive && e.button > 2) {
+        e.preventDefault();
+      }
     });
 
     targetEl.addEventListener('contextmenu', (e) => {
@@ -2513,6 +2718,11 @@ function setupRemoteControlHandlers() {
       e.preventDefault();
       e.stopPropagation();
       releaseControl();
+      return;
+    }
+    if (e.code === 'Pause' || (e.ctrlKey && e.altKey && e.shiftKey && e.code === 'Escape')) {
+      e.preventDefault();
+      e.stopPropagation();
       return;
     }
     if (e.key === 'Escape' && mobileRemoteController && document.querySelector('.control-bottom-sheet.open')) {

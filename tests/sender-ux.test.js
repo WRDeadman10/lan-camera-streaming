@@ -106,6 +106,74 @@ class FakeSocket {
   }
 }
 
+/** The native helper of this PC as the page sees it: /health, POST requests and the WebSocket. */
+class FakeHelper {
+  constructor() {
+    this.health = { status: 'ok', running: true, authorized: true, heldKeys: 0 };
+    this.posts = [];
+    this.frames = [];
+    this.replies = {}; // path -> { status, body }
+    this.isWebSocketAllowed = true;
+    this.webSocket = null;
+    this.healthChecks = 0;
+  }
+
+  answer(url, init = {}) {
+    const { port, pathname } = new URL(url);
+    if (port !== '8765') {
+      throw new TypeError('Failed to fetch');
+    }
+    if (pathname === '/health') {
+      this.healthChecks += 1;
+      return { ok: true, status: 200, json: async () => ({ ...this.health }) };
+    }
+    this.posts.push({ path: pathname, body: init.body ? JSON.parse(init.body) : null });
+    const { status = 200, body = { success: true } } = this.replies[pathname] || {};
+    return { ok: status < 400, status, json: async () => body };
+  }
+
+  /** Every message for the helper, whichever way it came. */
+  inputs() {
+    const posted = this.posts.filter((post) => post.path === '/input').map((post) => post.body);
+    return [...this.frames, ...posted].filter((message) => message.type !== 'clipboard_subscribe');
+  }
+
+  stop() {
+    helper = null;
+    if (this.webSocket) {
+      this.webSocket.readyState = 3;
+      this.webSocket.onclose();
+    }
+  }
+}
+
+class FakeWebSocket {
+  static CONNECTING = 0;
+
+  static OPEN = 1;
+
+  constructor() {
+    this.readyState = FakeWebSocket.CONNECTING;
+    const owner = helper;
+    setImmediate(() => {
+      if (!owner || !owner.isWebSocketAllowed) {
+        this.readyState = 3;
+        this.onclose();
+        return;
+      }
+      this.owner = owner;
+      owner.webSocket = this;
+      this.readyState = FakeWebSocket.OPEN;
+      this.onopen();
+    });
+  }
+
+  send(text) {
+    this.owner.frames.push(JSON.parse(text));
+  }
+}
+
+let helper = null;
 const fakeSocket = new FakeSocket();
 const captureRequests = [];
 const openedStreams = [];
@@ -143,7 +211,14 @@ installGlobal('navigator', window.navigator);
 installGlobal('localStorage', window.localStorage);
 installGlobal('sessionStorage', window.sessionStorage);
 installGlobal('io', () => fakeSocket);
-installGlobal('fetch', async (url) => {
+installGlobal('WebSocket', FakeWebSocket);
+installGlobal('fetch', async (url, init) => {
+  if (String(url).startsWith('http://127.0.0.1:')) {
+    if (!helper) {
+      throw new TypeError('Failed to fetch');
+    }
+    return helper.answer(url, init);
+  }
   if (url === '/api/lan-info') {
     await holdLanInfo;
     return { ok: true, json: async () => lanInfo };
@@ -151,6 +226,13 @@ installGlobal('fetch', async (url) => {
   return { ok: true, json: async () => ({ iceServers: [] }) };
 });
 
+window.fetch = globalThis.fetch;
+// The page's own timers (retries, messages) would keep this process alive after the last test.
+const sleep = ((start) => (ms) => new Promise((resolve) => start(resolve, ms)))(globalThis.setTimeout);
+for (const name of ['setInterval', 'setTimeout']) {
+  const start = globalThis[name];
+  installGlobal(name, (...args) => start(...args).unref());
+}
 await import('../src/public/js/sender.js');
 
 const settle = async () => {
@@ -180,8 +262,42 @@ async function startAndJoin() {
   await settle();
 }
 
+/** Live, with a running helper and a viewer in control. */
+async function startControlled({ useWebSocket = true } = {}) {
+  helper = new FakeHelper();
+  helper.isWebSocketAllowed = useWebSocket;
+  element('controlToggle').checked = true;
+  await startAndJoin();
+  fakeSocket.last('control:enable').acknowledge({ success: true, enabled: true, sessionPin: '373288' });
+  fakeSocket.receive('control:controller-joined', { controllerId: 'viewer-1', reconnected: false });
+  await helperFound();
+  helper.frames = [];
+  helper.posts = [];
+  fakeSocket.sent = [];
+  return helper;
+}
+
+// The page may still be in the pause between two of its searches.
+const helperFound = async () => {
+  await waitUntil(() => element('controlHelperRunningIndicator').style.display === 'inline-flex');
+  await settle();
+};
+
+const isNoticeShown = (id) => element(id).classList.contains('visible');
+const waitUntil = async (predicate) => {
+  while (!predicate()) {
+    await sleep(20);
+  }
+};
+const remoteInput = (event, controllerId = 'viewer-1') => fakeSocket.receive('control:input', { event, controllerId, injected: false });
+
 afterEach(async () => {
   element('btnStop').click();
+  if (helper) {
+    helper.stop();
+  }
+  element('controlToggle').checked = false;
+  element('controlToggle').dispatchEvent(new window.Event('change'));
   await settle();
   window.innerWidth = 1024;
 });
@@ -399,4 +515,188 @@ test('Gen creates a new room ID each time', () => {
   element('btnGenRoom').click();
   assert.match(first, /^[a-z0-9]{6}$/);
   assert.notEqual(element('roomId').value, first);
+  element('roomId').value = 'ux-room';
+});
+
+test('while no helper was ever found nothing is sent to it when the stream stops', async () => {
+  const requests = [];
+  helper = { answer: (url) => { requests.push(new URL(url).pathname); throw new TypeError('Failed to fetch'); }, stop: () => { helper = null; } };
+  await startAndJoin();
+  element('btnStop').click();
+  await settle();
+  assert.deepEqual(requests, []);
+});
+
+for (const useWebSocket of [true, false]) {
+  test(`keys held by the viewer are lifted when control ends in any way (${useWebSocket ? 'WebSocket' : 'HTTP'})`, async () => {
+    const endings = {
+      'switched off here': () => change('controlToggle', false),
+      'switched off by the server': () => fakeSocket.receive('control:state', { enabled: false, hasController: false, controllerId: null }),
+      'the controller left': () => fakeSocket.receive('control:controller-left', { controllerId: 'viewer-1', reason: 'released' }),
+      'the stream was stopped': () => element('btnStop').click(),
+      'the page lost the server': () => fakeSocket.receive('disconnect', 'transport close')
+    };
+    for (const [name, end] of Object.entries(endings)) {
+      const running = await startControlled({ useWebSocket });
+      remoteInput({ type: 'key_down', code: 'ShiftLeft' });
+      end();
+      await settle();
+      const inputs = running.inputs();
+      assert.deepEqual(inputs[0], { type: 'key_down', code: 'ShiftLeft' }, name);
+      assert.equal(inputs[1] && inputs[1].type, 'release_all', name);
+      element('btnStop').click();
+      remoteInput({ type: 'key_down', code: 'KeyA' });
+      await settle();
+      assert.equal(running.inputs().some((input) => input.code === 'KeyA'), false, name);
+      running.stop();
+      change('controlToggle', false);
+      await settle();
+    }
+  });
+}
+
+test('a helper that stops during control is reported to both people and found again', async () => {
+  const first = await startControlled();
+  first.stop();
+  await settle();
+  assert.deepEqual(fakeSocket.last('control:helper-state').payload, { roomId: 'ux-room', available: false });
+  assert.equal(element('controlHelperAlert').style.display, 'block');
+  assert.equal(element('controlHelperAlertTitle').textContent, 'Control Helper Not Answering');
+  assert.equal(element('controlHelperRunningIndicator').style.display, 'none');
+
+  helper = new FakeHelper();
+  const second = helper;
+  remoteInput({ type: 'mouse_click', button: 'left' });
+  await waitUntil(() => second.webSocket);
+  assert.deepEqual(fakeSocket.last('control:helper-state').payload, { roomId: 'ux-room', available: true });
+  assert.equal(element('controlHelperAlert').style.display, 'none');
+  assert.equal(element('controlHelperAlertTitle').textContent, 'Native Helper Required');
+  assert.deepEqual(second.inputs(), [], 'a click from the pause must not land later');
+  remoteInput({ type: 'mouse_click', button: 'left' });
+  assert.deepEqual(second.inputs(), [{ type: 'mouse_click', button: 'left' }]);
+});
+
+test('without a WebSocket a failed request shows that the helper is gone, also to a viewer that takes control later', async () => {
+  await startControlled({ useWebSocket: false });
+  helper = null;
+  remoteInput({ type: 'mouse_click', button: 'left' });
+  await settle();
+  assert.equal(fakeSocket.last('control:helper-state').payload.available, false);
+  fakeSocket.sent = [];
+  fakeSocket.receive('control:controller-joined', { controllerId: 'viewer-2', reconnected: false });
+  assert.equal(fakeSocket.last('control:helper-state').payload.available, false);
+});
+
+test('the emergency stop is shown, can be lifted here, and is looked for after a rejected input', async () => {
+  const running = await startControlled();
+  assert.equal(isNoticeShown('emergencyStopNotice'), false);
+  running.health.emergencyStop = true;
+  const checks = running.healthChecks;
+  for (let index = 0; index < 5; index += 1) {
+    running.webSocket.onmessage({ data: '{"status":"error","error":"Injection failed or rejected"}\n' });
+  }
+  await settle();
+  assert.equal(running.healthChecks, checks + 1, 'one question, not one for each rejected event');
+  assert.equal(isNoticeShown('emergencyStopNotice'), true);
+
+  remoteInput({ type: 'reset_emergency_stop' });
+  remoteInput({ a: { type: 'reset_emergency_stop' }, type: 'text', text: 'hi' });
+  assert.deepEqual(running.inputs(), [{ type: 'text', text: 'hi' }], 'a viewer cannot lift it');
+
+  running.health.emergencyStop = false;
+  element('btnResetEmergencyStop').click();
+  await settle();
+  assert.deepEqual(running.inputs().at(-1), { type: 'reset_emergency_stop' });
+  running.webSocket.onmessage({ data: '{"status":"ok","emergencyStop":false}\n' });
+  assert.equal(isNoticeShown('emergencyStopNotice'), false);
+});
+
+test('without a WebSocket the emergency stop is lifted with a request', async () => {
+  helper = new FakeHelper();
+  helper.isWebSocketAllowed = false;
+  helper.health.emergencyStop = true;
+  element('controlToggle').checked = true;
+  await startAndJoin();
+  await helperFound();
+  assert.equal(isNoticeShown('emergencyStopNotice'), true);
+  helper.health.emergencyStop = false;
+  element('btnResetEmergencyStop').click();
+  await settle();
+  assert.deepEqual(helper.posts.filter((post) => post.path === '/input'), [{ path: '/input', body: { type: 'reset_emergency_stop' } }]);
+  await waitUntil(() => !isNoticeShown('emergencyStopNotice'));
+});
+
+test('a refusal in the helper window says when the page can ask again', async () => {
+  helper = new FakeHelper();
+  helper.health.authorized = false;
+  helper.replies['/authorize'] = { status: 403, body: { success: false, authorized: false, error: 'denied_recently', retryAfterSeconds: 42 } };
+  await waitUntil(() => {
+    element('btnLaunchControlHelper').click(); // allows the page to ask, whatever happened before
+    return helper.posts.length > 0;
+  });
+  await settle();
+  assert.match(window.document.body.textContent, /You refused this site in the helper window\. You can be asked again in 42 s\./);
+});
+
+test('control of another studio camera is not shown as control of this PC', async () => {
+  await startAndJoin();
+  fakeSocket.receive('control:state', { enabled: true, hasController: true, controllerId: 'viewer-1', senderId: 'other-camera' });
+  assert.equal(element('controlToggle').checked, false);
+  fakeSocket.receive('control:state', { enabled: true, hasController: false, controllerId: null, senderId: fakeSocket.id });
+  assert.equal(element('controlToggle').checked, true);
+});
+
+test('after its own reconnect the page lets the controller named in the join answer through', async () => {
+  const running = await startControlled();
+  fakeSocket.receive('disconnect', 'transport close');
+  window.dispatchEvent(new window.Event('online'));
+  fakeSocket.receive('connect');
+  await settle();
+  fakeSocket.last('room:join').acknowledge({
+    success: true, mediaMode: 'webrtc', hasPeer: false, senderToken: 'token-1',
+    controlState: { enabled: true, hasController: true, controllerId: 'viewer-9', inGrace: false }
+  });
+  await settle();
+  running.frames = [];
+  remoteInput({ type: 'key_tap', code: 'KeyA' }, 'viewer-1');
+  remoteInput({ type: 'key_tap', code: 'KeyB' }, 'viewer-9');
+  assert.deepEqual(running.inputs(), [{ type: 'key_tap', code: 'KeyB' }]);
+});
+
+test('hand-over to the background service: it gets the token and the PIN, and the page ends without an error', async () => {
+  const running = await startControlled();
+  running.health.nativeStream = { running: false, handover: true };
+  fakeSocket.receive('control:controller-joined', { controllerId: 'viewer-1', reconnected: true }); // reads the health again
+  await settle();
+  element('btnNativeScreenService').click();
+  await settle();
+  const start = running.posts.find((post) => post.path === '/screen/start');
+  assert.equal(start.body.roomId, 'ux-room');
+  assert.equal(start.body.senderToken, 'token-1');
+  assert.equal(start.body.controlPin, '373288');
+  running.health.nativeStream = { running: true, roomJoined: true, handover: true, roomId: 'ux-room' };
+  fakeSocket.receive('sender:evicted', {});
+  await settle();
+  assert.equal(element('statusText').textContent, 'Stopped');
+  assert.equal(element('errorAlert').textContent, '');
+  assert.equal(isNoticeShown('backgroundScreenNotice'), true);
+  fakeSocket.connected = true;
+});
+
+test('a room taken by the background service of this PC is taken back once', async () => {
+  helper = new FakeHelper();
+  helper.health.nativeStream = { running: true, roomJoined: true, handover: true, roomId: 'ux-room' };
+  const busy = { success: false, error: 'Room already has an active sender.', code: 'SENDER_BUSY' };
+  const joinCount = () => fakeSocket.sent.filter((message) => message.event === 'room:join').length;
+  fakeSocket.sent = [];
+  await start();
+  fakeSocket.last('room:join').acknowledge(busy);
+  await settle();
+  assert.equal(helper.posts.filter((post) => post.path === '/screen/stop').length, 1);
+  await waitUntil(() => joinCount() === 2);
+  fakeSocket.last('room:join').acknowledge(busy);
+  await settle();
+  assert.equal(helper.posts.filter((post) => post.path === '/screen/stop').length, 1, 'somebody else has the room now');
+  assert.match(element('errorAlert').textContent, /Another sender is already streaming/);
+  assert.equal(element('statusText').textContent, 'Stopped');
 });

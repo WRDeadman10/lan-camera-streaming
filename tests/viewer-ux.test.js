@@ -125,6 +125,7 @@ installGlobal('io', () => socket);
 installGlobal('RTCPeerConnection', FakePeerConnection);
 installGlobal('RTCSessionDescription', class {});
 installGlobal('fetch', async () => ({ ok: true, status: 200, json: async () => ({ iceServers: [] }) }));
+const sleep = ((start) => (ms) => new Promise((resolve) => start(resolve, ms)))(globalThis.setTimeout);
 // The page's own timers run for as long as the page is open and would keep this process alive.
 for (const name of ['setInterval', 'setTimeout']) {
   const start = globalThis[name];
@@ -430,4 +431,251 @@ test('phone keyboard: the first tap can focus the input, Ctrl plus a letter is a
     { type: 'key_up', code: 'ControlLeft' }
   ]);
   assert.equal(element('btnModCtrl').getAttribute('aria-pressed'), 'false');
+});
+
+class FakeChannel {
+  constructor() {
+    this.label = 'lancam-control';
+    this.readyState = 'open';
+    this.bufferedAmount = 0;
+    this.sent = [];
+  }
+
+  send(text) {
+    this.sent.push(JSON.parse(text));
+  }
+
+  close() {
+    this.readyState = 'closed';
+  }
+
+  take() {
+    return this.sent.splice(0).filter((message) => message.type !== 'clipboard_subscribe');
+  }
+}
+
+async function takeControlDirectly() {
+  await takeControl();
+  const channel = new FakeChannel();
+  FakePeerConnection.last.ondatachannel({ channel });
+  return channel;
+}
+
+const isControlling = () => isShown('hudControlPill');
+
+function mouse(type, options = {}) {
+  const event = new window.MouseEvent(type, { clientX: 500, clientY: 250, bubbles: true, cancelable: true, ...options });
+  element('remoteVideo').dispatchEvent(event);
+  return event;
+}
+
+function touch(type, points, changed = points) {
+  const event = new window.Event(type, { bubbles: true, cancelable: true });
+  const toTouch = ([clientX, clientY]) => ({ clientX, clientY });
+  event.touches = points.map(toTouch);
+  event.changedTouches = changed.map(toTouch);
+  element('videoWrapper').dispatchEvent(event);
+}
+
+const buttonEvents = () => socket.controlInputs().filter((event) => event.button).map((event) => `${event.type} ${event.button}`);
+
+function loseConnectionAndRejoin({ enabled = true } = {}) {
+  socket.receive('disconnect', 'transport close');
+  socket.receive('connect');
+  answerJoin({ success: true, mediaMode: 'webrtc', hasPeer: true, controlState: { enabled } });
+}
+
+test('control is resumed with the token; no answer is asked again, a refusal is explained', async () => {
+  await takeControl();
+  loseConnectionAndRejoin();
+  const [first] = socket.take('control:request-lease');
+  assert.equal(first.payload.controllerToken, 'token');
+  first.acknowledge(undefined);
+  await sleep(2100);
+  const [second] = socket.take('control:request-lease');
+  assert.equal(second.payload.controllerToken, 'token', 'silence does not use the token up');
+  second.acknowledge({ success: true, reconnected: true, controllerToken: 'token' });
+  assert.equal(isControlling(), true);
+
+  loseConnectionAndRejoin();
+  const [third] = socket.take('control:request-lease');
+  element('controlCredentialInput').value = '123456';
+  element('btnSubmitControl').click();
+  assert.equal(socket.take('control:request-lease')[0].payload.controllerToken, 'token', 'the PIN dialog names the former controller too');
+  third.acknowledge({ success: false, error: 'Another viewer is currently controlling this computer.' });
+  assert.match(element('infoAlert').textContent, /ended with the lost connection/);
+  assert.equal(isControlling(), false);
+  loseConnectionAndRejoin();
+  assert.equal(socket.take('control:request-lease').length, 0, 'a refused token is not sent again');
+});
+
+test('control that was switched off during the interruption is reported', async () => {
+  await takeControl();
+  loseConnectionAndRejoin({ enabled: false });
+  assert.equal(socket.take('control:request-lease').length, 0);
+  assert.match(element('infoAlert').textContent, /ended with the lost connection/);
+});
+
+test('a sender that continues on another connection keeps the viewer in control and gets a release', async () => {
+  const channel = await takeControlDirectly();
+  socket.receive('peer:left', { role: 'sender', peerId: 'sender-1', replaced: true });
+  assert.equal(channel.take().at(-1).type, 'release_all');
+  assert.deepEqual(socket.controlInputs(), [{ type: 'release_all' }], 'the new sender is reached through the server');
+  socket.receive('control:state', { enabled: true, hasController: true, controllerId: socket.id });
+  assert.equal(isControlling(), true);
+});
+
+test('input takes the direct channel only while the connection is up', async () => {
+  const channel = await takeControlDirectly();
+  const peer = FakePeerConnection.last;
+  press('KeyA');
+  assert.deepEqual(channel.take(), [{ type: 'key_down', code: 'KeyA' }]);
+  assert.deepEqual(socket.controlInputs(), []);
+
+  peer.change('disconnected'); // the channel itself still says "open"
+  assert.deepEqual(socket.controlInputs(), [{ type: 'release_all' }]);
+  press('KeyB');
+  assert.deepEqual(socket.controlInputs(), [{ type: 'key_down', code: 'KeyB' }]);
+  assert.deepEqual(channel.take(), []);
+
+  peer.change('connected');
+  press('KeyC');
+  assert.deepEqual(channel.take(), [{ type: 'release_all' }, { type: 'key_down', code: 'KeyC' }]);
+
+  socket.id = 'viewer-socket-2'; // the sender still knows this channel by the former id and blocks it
+  press('KeyD');
+  socket.id = 'viewer-socket';
+  assert.deepEqual(channel.take(), []);
+  assert.deepEqual(socket.controlInputs(), [{ type: 'key_down', code: 'KeyD' }]);
+});
+
+test('a congested channel gets only the newest pointer position, right before the click', async () => {
+  const channel = await takeControlDirectly();
+  channel.bufferedAmount = 100000;
+  mouse('pointermove', { clientX: 100 });
+  await sleep(20);
+  mouse('pointermove', { clientX: 200 });
+  assert.deepEqual(channel.take(), []);
+  mouse('pointerdown', { clientX: 200, buttons: 1 });
+  const sent = channel.take();
+  assert.deepEqual(sent.map((event) => event.type), ['mouse_move', 'mouse_down']);
+  assert.ok(Math.abs(sent[0].x - 0.2) < 0.01, `at ${sent[0].x}`);
+  mouse('pointerup', { clientX: 200 });
+});
+
+test('mouse: every button is pressed and lifted on its own, unknown buttons are ignored', async () => {
+  await takeControl();
+  const captured = [];
+  element('remoteVideo').setPointerCapture = (pointerId) => captured.push(pointerId);
+  mouse('pointerdown', { button: 0, buttons: 1 });
+  mouse('pointermove', { button: 2, buttons: 3 });
+  mouse('pointermove', { button: 0, buttons: 2 });
+  mouse('pointerup', { button: 2, buttons: 0 });
+  assert.deepEqual(buttonEvents(), ['mouse_down left', 'mouse_down right', 'mouse_up left', 'mouse_up right']);
+  assert.equal(captured.length, 1);
+
+  mouse('pointerdown', { button: 3, buttons: 8 });
+  mouse('pointerup', { button: 3, buttons: 0 });
+  assert.equal(mouse('mouseup', { button: 3 }).defaultPrevented, true, 'the browser must not go back');
+  mouse('pointerdown', { button: 4, buttons: 16 });
+  mouse('pointerup', { button: 4, buttons: 0 });
+  mouse('pointerdown', { button: 5, buttons: 32 });
+  mouse('pointerup', { button: 5, buttons: 0 });
+  assert.deepEqual(buttonEvents(), ['mouse_down mouse4', 'mouse_up mouse4', 'mouse_down mouse5', 'mouse_up mouse5']);
+
+  mouse('pointermove', { buttons: 1 });
+  assert.deepEqual(buttonEvents(), [], 'a button pressed outside the picture is not a click in it');
+  delete element('remoteVideo').setPointerCapture;
+});
+
+test('mouse: a drag that the browser breaks off does not leave the button pressed', async () => {
+  await takeControl();
+  for (const ending of ['pointercancel', 'lostpointercapture']) {
+    mouse('pointerdown', { button: 0, buttons: 1 });
+    mouse(ending);
+    mouse(ending);
+    assert.deepEqual(buttonEvents(), ['mouse_down left', 'mouse_up left'], ending);
+  }
+});
+
+test('phone: a double-tap drag ends with a second finger, a cancelled touch, or the end of control', async () => {
+  await takeControl();
+  const startDrag = () => {
+    element('videoWrapper').dispatchEvent(new window.Event('touchcancel'));
+    touch('touchstart', [[300, 200]]);
+    touch('touchend', [], [[300, 200]]);
+    socket.sent = [];
+    touch('touchstart', [[300, 200]]);
+    assert.deepEqual(buttonEvents(), ['mouse_down left']);
+  };
+  const pause = () => sleep(350); // the page ignores taps for a moment after two fingers
+
+  startDrag();
+  touch('touchstart', [[300, 200], [400, 200]]);
+  assert.deepEqual(buttonEvents(), ['mouse_up left']);
+  touch('touchend', [[300, 200]], [[400, 200]]);
+  touch('touchend', [], [[300, 200]]);
+  assert.deepEqual(buttonEvents(), []);
+  await pause();
+
+  startDrag();
+  touch('touchcancel', [], [[300, 200]]);
+  assert.deepEqual(buttonEvents(), ['mouse_up left']);
+  touch('touchstart', [[300, 200]]);
+  touch('touchcancel', [], [[300, 200]]);
+  await sleep(550);
+  assert.deepEqual(buttonEvents(), [], 'no right click from a touch that was taken away');
+
+  startDrag();
+  socket.receive('control:revoked', { reason: 'revoked_by_host' });
+  await takeControl();
+  touch('touchstart', [[300, 200]]);
+  touch('touchend', [], [[300, 200]]);
+  assert.deepEqual(buttonEvents(), ['mouse_click left'], 'the next session starts clean');
+});
+
+test('the wheel is sent as the DOM reports it, and two fingers moving up scroll the same way as the wheel down', async () => {
+  await takeControl();
+  element('remoteVideo').dispatchEvent(new window.WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true }));
+  assert.equal(socket.controlInputs()[0].deltaY, 120);
+  touch('touchstart', [[300, 300], [350, 300]]);
+  touch('touchmove', [[300, 260], [350, 260]]);
+  const [wheel] = socket.controlInputs().filter((event) => event.type === 'mouse_wheel');
+  assert.ok(wheel.deltaY > 0, `deltaY ${wheel.deltaY}`);
+  touch('touchend', [], [[300, 260], [350, 260]]);
+  await sleep(350);
+});
+
+test('the emergency stop keys of the remote PC cannot be pressed from here', async () => {
+  await takeControl();
+  assert.equal(document.querySelector('[data-special-key="Pause"]'), null);
+  assert.equal(press('Pause').defaultPrevented, true);
+  press('Escape', { ctrlKey: true, altKey: true, shiftKey: true });
+  assert.deepEqual(socket.controlInputs(), []);
+
+  for (const id of ['btnModCtrl', 'btnModAlt', 'btnModShift']) {
+    element(id).click();
+  }
+  document.querySelector('[data-special-key="Escape"]').click();
+  assert.deepEqual(socket.controlInputs().map((event) => event.code), ['ControlLeft', 'AltLeft', 'ShiftLeft']);
+  element('btnModShift').click();
+  document.querySelector('[data-special-key="Escape"]').click();
+  assert.deepEqual(socket.controlInputs().map((event) => `${event.type} ${event.code}`), ['key_up ShiftLeft', 'key_tap Escape']);
+});
+
+test('the viewer learns that the remote PC does not receive its input, and when it does again', async () => {
+  await takeControl();
+  socket.receive('control:helper-state', { available: false });
+  assert.match(element('infoAlert').textContent, /helper on the remote PC is not answering/);
+  socket.receive('control:helper-state', { available: true });
+  assert.match(element('infoAlert').textContent, /Remote control active/);
+  leave();
+  socket.receive('control:helper-state', { available: false });
+  assert.doesNotMatch(element('infoAlert').textContent, /helper/);
+});
+
+test('switching the studio camera ends control with its own explanation', async () => {
+  await takeControl();
+  socket.receive('control:revoked', { reason: 'camera_switched' });
+  assert.equal(element('infoAlert').textContent, 'Remote control ended because another camera was selected.');
 });

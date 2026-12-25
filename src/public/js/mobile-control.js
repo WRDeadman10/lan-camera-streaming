@@ -147,6 +147,7 @@ export class MobileRemoteController {
    */
   onControlReleased() {
     this.isGranted = false;
+    this._cancelGesture();
     this.releaseHeldModifiers();
     document.body.classList.remove('control-toolbar-open');
     if (this.toolbar) {
@@ -682,6 +683,42 @@ export class MobileRemoteController {
   }
 
   /**
+   * @private
+   */
+  _clearLongPressTimer() {
+    if (this.longPressTimer) {
+      clearTimeout(this.longPressTimer);
+      this.longPressTimer = null;
+    }
+  }
+
+  /**
+   * End a double-tap drag, which holds the left button down on the remote PC.
+   * @private
+   * @returns {boolean} true when a drag was running
+   */
+  _endTapDrag() {
+    if (!this.isDoubleTapDragging) {
+      return false;
+    }
+    this.isDoubleTapDragging = false;
+    this.sendControlInput({ type: 'mouse_up', button: 'left' });
+    return true;
+  }
+
+  /**
+   * Forget the running gesture without a click: the browser took the touch away, or control ended.
+   * @private
+   */
+  _cancelGesture() {
+    this._clearLongPressTimer();
+    this._endTapDrag();
+    this.isTwoFingerScrolling = false;
+    this.isLongPressed = false;
+    this.lastTapTime = 0;
+  }
+
+  /**
    * Bind mobile touch gesture engine.
    * @private
    */
@@ -741,11 +778,9 @@ export class MobileRemoteController {
           }, 500);
         }
       } else if (e.touches.length >= 2) {
-        // Cancel single-finger gesture timers and prevent page zoom
-        if (this.longPressTimer) {
-          clearTimeout(this.longPressTimer);
-          this.longPressTimer = null;
-        }
+        // A second finger ends the single-finger gesture: no right click and no drag any more
+        this._clearLongPressTimer();
+        this._endTapDrag();
         this.isTwoFingerScrolling = true;
         this.lastTwoFingerY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
       }
@@ -767,9 +802,8 @@ export class MobileRemoteController {
         const touch = e.touches[0];
         const distMoved = Math.hypot(touch.clientX - this.touchStartX, touch.clientY - this.touchStartY);
 
-        if (distMoved > 8 && this.longPressTimer) {
-          clearTimeout(this.longPressTimer);
-          this.longPressTimer = null;
+        if (distMoved > 8) {
+          this._clearLongPressTimer();
         }
 
         if (this.zoomController && this.zoomController.isPinching) {
@@ -873,15 +907,12 @@ export class MobileRemoteController {
       // Prevent default to suppress synthesized mouse events
       e.preventDefault();
 
-      if (this.longPressTimer) {
-        clearTimeout(this.longPressTimer);
-        this.longPressTimer = null;
-      }
+      this._clearLongPressTimer();
 
       const isLastFinger = !e.touches || e.touches.length === 0;
 
       if (this.zoomController && this.zoomController.ignoreNextClick) {
-        this.isDoubleTapDragging = false;
+        this._endTapDrag();
         if (isLastFinger) {
           this.isTwoFingerScrolling = false;
           this.isLongPressed = false;
@@ -889,9 +920,7 @@ export class MobileRemoteController {
         return;
       }
 
-      if (this.isDoubleTapDragging) {
-        this.isDoubleTapDragging = false;
-        this.sendControlInput({ type: 'mouse_up', button: 'left' });
+      if (this._endTapDrag()) {
         return;
       }
 
@@ -917,6 +946,9 @@ export class MobileRemoteController {
         this.isLongPressed = false;
       }
     }, { passive: false });
+
+    // Instead of touchend, when the system takes over (notification shade, incoming call, too many fingers).
+    this.containerElement.addEventListener('touchcancel', () => this._cancelGesture());
   }
 
   /**

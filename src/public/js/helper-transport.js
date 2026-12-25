@@ -174,8 +174,9 @@ export class HelperTransport {
 
   /**
    * Ask the helper to let this page use it. The helper shows a confirmation dialog on the PC and answers when the user
-   * has decided, so this can take a while and has no timeout of its own.
-   * @returns {Promise<{ authorized: boolean, unreachable: boolean }>}
+   * has decided, so this can take a while and has no timeout of its own. After a refusal it does not ask again for a while
+   * and says how long (retryAfterSeconds).
+   * @returns {Promise<{ authorized: boolean, unreachable: boolean, retryAfterSeconds?: number }>}
    */
   async authorize() {
     if (this.mode !== HelperMode.Direct) {
@@ -185,7 +186,11 @@ export class HelperTransport {
       const res = await this.fetchFn(`http://127.0.0.1:${this.port}/authorize`, { method: 'POST', mode: 'cors' });
       const data = await res.json().catch(() => ({}));
       this.authorized = Boolean(data && data.authorized === true);
-      return { authorized: this.authorized, unreachable: false };
+      const outcome = { authorized: this.authorized, unreachable: false };
+      if (data && data.error === 'denied_recently' && data.retryAfterSeconds > 0) {
+        outcome.retryAfterSeconds = Math.ceil(data.retryAfterSeconds);
+      }
+      return outcome;
     } catch {
       return { authorized: false, unreachable: true };
     }

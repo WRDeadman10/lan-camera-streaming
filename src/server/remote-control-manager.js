@@ -8,6 +8,21 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+/**
+ * Compare two secrets without revealing through the response time how many characters matched.
+ * @param {*} expected
+ * @param {*} candidate
+ * @returns {boolean}
+ */
+function isSameSecret(expected, candidate) {
+  if (typeof expected !== 'string' || typeof candidate !== 'string' || expected.length === 0) {
+    return false;
+  }
+  const expectedBuffer = Buffer.from(expected, 'utf8');
+  const candidateBuffer = Buffer.from(candidate, 'utf8');
+  return expectedBuffer.length === candidateBuffer.length && crypto.timingSafeEqual(expectedBuffer, candidateBuffer);
+}
+
 export class RemoteControlManager {
   /**
    * @param {Object} [options]
@@ -390,7 +405,8 @@ export class RemoteControlManager {
   /**
    * Request remote desktop control lease.
    * Validates control enabled, rate limiting, existing controller, and PIN/password credential.
-   * Supports reconnection of the same controller during the 60-second grace period.
+   * The holder of the controller token gets its lease back on a new socket at any time: during the 60-second grace period,
+   * and also while the old socket is still listed because the server has not noticed yet that it is dead.
    * @param {string} roomId
    * @param {string} socketId
    * @param {string} credential - Session PIN or Permanent Password
@@ -398,7 +414,7 @@ export class RemoteControlManager {
    * @param {string} [options.controllerToken] - Token issued during original lease grant
    * @param {string} [options.identity] - Optional user/viewer identity string
    * @param {string} [options.clientIp] - Client IP for rate-limiting
-   * @returns {{ success: boolean, error?: string, retryAfter?: number, controllerToken?: string, reconnected?: boolean, lease?: Object }}
+   * @returns {{ success: boolean, error?: string, retryAfter?: number, controllerToken?: string, reconnected?: boolean, previousControllerId?: string|null, lease?: Object }}
    */
   requestLease(roomId, socketId, credential, options = {}) {
     const room = this.rooms.get(roomId);
@@ -406,7 +422,32 @@ export class RemoteControlManager {
       return { success: false, error: 'Remote desktop control is not enabled by the sender.' };
     }
 
+    const now = Date.now();
     const rateId = options.clientIp || socketId;
+    if (room.lease && room.lease.reconnectGraceUntil && room.lease.reconnectGraceUntil < now) {
+      room.lease = null;
+    }
+
+    // Before the rate limit: whoever proves to be the controller is not guessing, and must not be locked out by others
+    // behind the same address.
+    if (room.lease && (room.lease.controllerSocketId === socketId || isSameSecret(room.lease.controllerToken, options.controllerToken))) {
+      const previousControllerId = room.lease.controllerSocketId !== socketId ? room.lease.controllerSocketId : null;
+      room.lease.controllerSocketId = socketId;
+      room.lease.reconnectGraceUntil = null;
+      room.lease.lastActiveAt = now;
+      return {
+        success: true,
+        reconnected: true,
+        previousControllerId,
+        controllerToken: room.lease.controllerToken,
+        lease: {
+          controllerSocketId: room.lease.controllerSocketId,
+          grantedAt: room.lease.grantedAt,
+          lastActiveAt: room.lease.lastActiveAt
+        }
+      };
+    }
+
     const rateCheck = this.checkRateLimit(rateId);
     if (!rateCheck.allowed) {
       return {
@@ -416,65 +457,13 @@ export class RemoteControlManager {
       };
     }
 
-    const now = Date.now();
-
-    // Check existing lease
     if (room.lease) {
-      // Check if lease is in grace period
-      if (room.lease.reconnectGraceUntil) {
-        if (room.lease.reconnectGraceUntil < now) {
-          // Grace period expired, clean lease and allow new request
-          room.lease = null;
-        } else {
-          // Grace period is active. Verify if this is the SAME controller reconnecting
-          const isSameSocket = room.lease.controllerSocketId === socketId;
-          const isSameToken = options.controllerToken && room.lease.controllerToken === options.controllerToken;
-
-          if (isSameSocket || isSameToken) {
-            // Restore lease
-            room.lease.controllerSocketId = socketId;
-            room.lease.reconnectGraceUntil = null;
-            room.lease.lastActiveAt = now;
-            this.resetRateLimit(rateId);
-            return {
-              success: true,
-              reconnected: true,
-              controllerToken: room.lease.controllerToken,
-              lease: {
-                controllerSocketId: room.lease.controllerSocketId,
-                grantedAt: room.lease.grantedAt,
-                lastActiveAt: room.lease.lastActiveAt
-              }
-            };
-          }
-
-          // Another controller is still within their grace window
-          return {
-            success: false,
-            error: 'Another user holds control and has a reconnection grace period active.'
-          };
-        }
-      } else {
-        // Active controller currently connected
-        if (room.lease.controllerSocketId === socketId) {
-          room.lease.lastActiveAt = now;
-          return {
-            success: true,
-            reconnected: true,
-            controllerToken: room.lease.controllerToken,
-            lease: {
-              controllerSocketId: room.lease.controllerSocketId,
-              grantedAt: room.lease.grantedAt,
-              lastActiveAt: room.lease.lastActiveAt
-            }
-          };
-        }
-
-        return {
-          success: false,
-          error: 'Another viewer is currently controlling this computer.'
-        };
-      }
+      return {
+        success: false,
+        error: room.lease.reconnectGraceUntil
+          ? 'Another user holds control and has a reconnection grace period active.'
+          : 'Another viewer is currently controlling this computer.'
+      };
     }
 
     // A page that only tries to resume its former lease sends no credential: that is not a guess, so it must not count

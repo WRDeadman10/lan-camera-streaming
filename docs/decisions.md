@@ -1282,6 +1282,21 @@ With the server on an Oracle VM (`https://lan-camera.duckdns.org`) and the helpe
 - **Wording:** "Access PIN" joins a room, "Control PIN" takes control, "sender" instead of "host". The chat no longer claims to be encrypted.
 - **Accessibility:** dialogs go through `openModal()`/`closeModal()` (focus moves in and back, the page behind is inert); status changes are announced; page zoom is allowed; reduced motion is respected.
 
+## ADR-059 — The background screen service replaces the page in one step, and is not trusted blindly
+
+**Status:** accepted (2026-12-25)
+
+- **Problem (owner):** pressing "Disconnect RDP (Keep Screen)" ended the stream; afterwards nobody could control the PC; and starting again was refused with "Room already has an active sender" although no sender was visible.
+- **Causes:** the page left the room and the native sender joined 3-4 s later as a stranger, so the server dropped the control lease and PIN. Connecting with RDP again and closing that window normally switches the desktop off, and the stream with it. The native sender starts by itself from `host-stream.json`, has no window, and nothing told the user that it was the "active sender".
+- **Hand-over:** the page passes its sender token and Control PIN to the helper (`/screen/start`: `senderToken`, `controlPin`). The native sender joins with `reconnect: true` and that token, so the server replaces the page in one step and keeps lease and PIN. `peer:left` then carries `replaced: true` and the viewer stays in control. The page keeps streaming, and RDP stays connected, when the hand-over does not happen. A helper reports the ability as `nativeStream.handover`.
+- **Back again:** a page that holds the token replaces the native sender; a new page that is refused asks the helper of its own PC to stop (`SENDER_BUSY` -> `/screen/stop` -> join once more). An evicted native sender switches `autoStart` off. The sender page shows when this PC streams in the background.
+- **RDP closed later:** after "Disconnect RDP (Keep Screen)" (`keepScreen`) the service moves the session back to the PC's own screen when its RDP window is closed. Only after that button, because the desktop stays unlocked there.
+- **Who may control:** the native sender accepts input only from the viewer that holds the lease. Before, every viewer of the room could type on the PC.
+- **SYSTEM worker:** it has no local server any more. The service starts a normal helper with the rights of the signed-in user for web pages; that helper never streams while the service runs. The worker asks the person at the PC once per server before it streams (`HKLM\SOFTWARE\LanCameraRemoteControl\ApprovedServers`), because the saved stream can be written by any program of the user and the worker can confirm administrator prompts. Moving an RDP session is only done for its own user.
+- **Input:** wheel direction, the captured monitor's position, mixed DPI, keyboard layouts (scan codes), back/forward buttons, AltGr and right Ctrl, and every way a controller can disappear while holding a key. Pause and Ctrl+Alt+Shift+Esc stop remote input only when pressed at the PC; the sender page can resume it.
+- **Reliability:** a lock file left by a power cut no longer blocks the stream; a wrong PIN is not retried every few seconds; broken viewer connections are offered again; portrait monitors; one leaked handle per input event.
+- **Known limits:** a PC without any monitor still needs a display plug or virtual display: the installer only stages the MttVDD driver and creates no device. When a page shares a second monitor, the browser does not say which one.
+
 ## Open decisions to revisit after the first working stream
 
 - Whether to code-sign the installer and executables (ADR-024).

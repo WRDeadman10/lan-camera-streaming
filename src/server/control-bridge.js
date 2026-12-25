@@ -9,6 +9,50 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const DEFAULT_HELPER_PORT = 8765;
+const MAX_QUEUED_EVENTS = 64;
+
+/**
+ * @param {number} pid
+ * @returns {boolean}
+ */
+function isProcessAlive(pid) {
+  try {
+    process.kill(pid, 0); // signal 0 only asks whether the process exists
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM'; // it exists, but runs as another user (the helper service)
+  }
+}
+
+/**
+ * Port of the helper on this machine, from %ProgramData%\LanCamera\helper-port.json or %LOCALAPPDATA%\LanCamera\helper-port.json.
+ * A helper that crashed leaves its file behind; by now that port can belong to any other program, so the file is ignored.
+ * @param {number} configuredPort An explicitly configured port always wins; discovery only replaces the default one.
+ * @returns {number}
+ */
+export function resolveHelperPort(configuredPort) {
+  if (configuredPort !== DEFAULT_HELPER_PORT) {
+    return configuredPort;
+  }
+  const candidates = [
+    path.join(process.env.ProgramData || 'C:\\ProgramData', 'LanCamera', 'helper-port.json'),
+    path.join(process.env.LOCALAPPDATA || '', 'LanCamera', 'helper-port.json')
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const { port, pid } = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        const isStale = Number.isInteger(pid) && pid > 0 && !isProcessAlive(pid);
+        if (Number.isInteger(port) && port > 0 && port <= 65535 && !isStale) {
+          return port;
+        }
+      }
+    } catch {
+      // Unreadable or half-written file: use the next one, or the default port.
+    }
+  }
+  return configuredPort;
+}
 
 export class ControlBridge {
   /**
@@ -20,9 +64,8 @@ export class ControlBridge {
    */
   constructor(options = {}) {
     this.host = options.host || '127.0.0.1';
-    this.port = typeof options.port === 'number' ? options.port : DEFAULT_HELPER_PORT;
-    // Dynamic discovery (helper-port.json) only replaces the default port; an explicitly configured port always wins.
-    this.useDynamicPort = this.port === DEFAULT_HELPER_PORT;
+    this.configuredPort = typeof options.port === 'number' ? options.port : DEFAULT_HELPER_PORT;
+    this.port = this.configuredPort;
     this.authToken = options.authToken || '';
     this.logger = options.logger || console;
 
@@ -33,6 +76,12 @@ export class ControlBridge {
     this.reconnectAttempts = 0;
     this.isExplicitlyClosed = false;
 
+    // One connection attempt is shared by all callers; events that arrive meanwhile wait here, in order.
+    this.pendingConnect = null;
+    this.settleConnect = null;
+    this.queuedEvents = [];
+    this.isReleaseOwed = false; // events were lost, so the next connection starts by lifting everything
+
     // Incoming buffer for line-delimited JSON
     this.incomingBuffer = '';
 
@@ -41,51 +90,26 @@ export class ControlBridge {
   }
 
   /**
-   * Resolve dynamic helper port from %ProgramData%\LanCamera\helper-port.json or %LOCALAPPDATA%\LanCamera\helper-port.json.
-   * @returns {number}
-   */
-  resolveDynamicPort() {
-    if (!this.useDynamicPort) {
-      return this.port;
-    }
-    const candidates = [
-      path.join(process.env.ProgramData || 'C:\\ProgramData', 'LanCamera', 'helper-port.json'),
-      path.join(process.env.LOCALAPPDATA || '', 'LanCamera', 'helper-port.json')
-    ];
-    for (const filePath of candidates) {
-      try {
-        if (filePath && fs.existsSync(filePath)) {
-          const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-          if (parsed && typeof parsed.port === 'number' && parsed.port > 0 && parsed.port <= 65535) {
-            return parsed.port;
-          }
-        }
-      } catch {}
-    }
-    return this.port;
-  }
-
-  /**
-   * Connect to native helper.
+   * Connect to native helper. Callers that ask while an attempt is running share that attempt.
    * @returns {Promise<boolean>}
    */
   connect() {
     this.isExplicitlyClosed = false;
-    this.port = this.resolveDynamicPort();
+    if (this.socket && this.connected) {
+      return Promise.resolve(true);
+    }
+    if (this.pendingConnect) {
+      return this.pendingConnect;
+    }
 
-    return new Promise((resolve) => {
-      if (this.socket && this.connected) {
-        resolve(true);
-        return;
-      }
-
-      this._cleanupSocket();
+    this._cleanupSocket();
+    this.port = resolveHelperPort(this.configuredPort);
+    this.pendingConnect = new Promise((resolve) => {
+      this.settleConnect = resolve;
 
       const socket = new net.Socket();
       this.socket = socket;
       socket.setNoDelay(true);
-
-      let resolved = false;
 
       const onConnectSuccess = () => {
         this.connected = true;
@@ -97,11 +121,7 @@ export class ControlBridge {
         } else {
           this.authenticated = true;
         }
-
-        if (!resolved) {
-          resolved = true;
-          resolve(true);
-        }
+        this._finishConnect(true);
       };
 
       socket.once('connect', onConnectSuccess);
@@ -114,16 +134,14 @@ export class ControlBridge {
         this.connected = false;
         this.authenticated = false;
         this.logger.debug(`[CONTROL-BRIDGE] Helper socket error: ${err.message}`);
-        if (!resolved) {
-          resolved = true;
-          resolve(false);
-        }
+        this._finishConnect(false);
       });
 
       socket.on('close', () => {
         this.connected = false;
         this.authenticated = false;
         this.logger.debug('[CONTROL-BRIDGE] Helper socket closed');
+        this._finishConnect(false);
         if (!this.isExplicitlyClosed) {
           this._scheduleReconnect();
         }
@@ -131,6 +149,58 @@ export class ControlBridge {
 
       socket.connect(this.port, this.host);
     });
+    return this.pendingConnect;
+  }
+
+  /**
+   * Answer everybody who waits for the running attempt and deliver, or drop, the events that waited with them.
+   * @private
+   * @param {boolean} isConnected
+   */
+  _finishConnect(isConnected) {
+    const settle = this.settleConnect;
+    if (!settle) {
+      return;
+    }
+    this.settleConnect = null;
+    this.pendingConnect = null;
+    const events = this.queuedEvents;
+    this.queuedEvents = [];
+    if (isConnected) {
+      if (this.isReleaseOwed) {
+        this.isReleaseOwed = false;
+        this.releaseAll();
+      }
+      for (const event of events) {
+        this.sendInput(event);
+      }
+    } else if (events.length > 0) {
+      this.isReleaseOwed = true;
+    }
+    settle(isConnected);
+  }
+
+  /**
+   * Deliver an input event now, or as soon as the connection that this call opens is there.
+   * @param {Object} event
+   */
+  deliverInput(event) {
+    if (this.connected) {
+      this.sendInput(event);
+      return;
+    }
+    const last = this.queuedEvents[this.queuedEvents.length - 1];
+    if (last && event && last.type === 'mouse_move' && event.type === 'mouse_move') {
+      this.queuedEvents[this.queuedEvents.length - 1] = event;
+    } else {
+      if (this.queuedEvents.length >= MAX_QUEUED_EVENTS) {
+        // Leaving out single events could drop the "up" of a key; lift everything instead.
+        this.queuedEvents = [];
+        this.isReleaseOwed = true;
+      }
+      this.queuedEvents.push(event);
+    }
+    this.connect().catch(() => {});
   }
 
   /**
@@ -173,6 +243,7 @@ export class ControlBridge {
     this.connected = false;
     this.authenticated = false;
     this.incomingBuffer = '';
+    this._finishConnect(false);
   }
 
   /**

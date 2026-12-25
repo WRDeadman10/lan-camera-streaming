@@ -28,6 +28,16 @@ const ControllerEventTypes = new Set([
   'key_down', 'key_up', 'key_tap', 'text', 'release_all', 'set_display_bounds'
 ]);
 
+/**
+ * An input event with its nested values removed. The helper reads flat JSON, so an object inside an allowed event could
+ * otherwise smuggle in a second "type" that is not allowed.
+ * @param {Object} event
+ * @returns {Object}
+ */
+function toFlatEvent(event) {
+  return Object.fromEntries(Object.entries(event).filter(([, value]) => typeof value !== 'object'));
+}
+
 function getClientIp(socket, trustProxy) {
   if (trustProxy && socket.handshake && socket.handshake.headers && socket.handshake.headers['x-forwarded-for']) {
     // The reverse proxy APPENDS the address it saw, so the right-most entry is the trustworthy one (the same hop that
@@ -160,6 +170,45 @@ export function setupSignaling(httpServer, config, logger) {
   function forgetClipboardState(socketId) {
     clipboardRateLimiter.forget(socketId);
     clipboardAbandonedTransfers.delete(socketId);
+  }
+
+  // The PC that can be controlled is the one whose picture the viewers see. In a studio room that is the active camera only.
+  function isActiveSender(socketId, roomId) {
+    const membership = roomManager.getMembership(socketId);
+    const room = roomManager.getRoom(roomId);
+    return Boolean(membership && membership.roomId === roomId && membership.role === 'sender' && room && room.senderSocketId === socketId);
+  }
+
+  function describeControlState(roomId) {
+    const room = roomManager.getRoom(roomId);
+    const controller = remoteControlManager.getActiveController(roomId);
+    return {
+      enabled: remoteControlManager.isControlEnabled(roomId),
+      hasController: Boolean(controller),
+      controllerId: controller ? controller.controllerSocketId : null,
+      inGrace: Boolean(controller && controller.inGrace),
+      hasPermanentPassword: remoteControlManager.hasPermanentPassword(),
+      senderId: room ? room.senderSocketId : null
+    };
+  }
+
+  // "Switched on" is not told to the other studio cameras: they would show it as the state of their own PC.
+  function announceControlState(roomId) {
+    const state = describeControlState(roomId);
+    const room = roomManager.getRoom(roomId);
+    const otherSenders = state.enabled && room ? Array.from(room.senderSocketIds).filter((id) => id !== room.senderSocketId) : [];
+    io.to(roomId).except(otherSenders).emit('control:state', state);
+  }
+
+  // Another PC is on screen now and has not agreed to remote control, so it starts switched off.
+  function handControlToSender(roomId, senderId) {
+    const { revokedControllerId } = remoteControlManager.cleanRoom(roomId);
+    if (revokedControllerId) {
+      controlBridge.releaseAll();
+      io.to(revokedControllerId).emit('control:revoked', { reason: 'camera_switched' });
+    }
+    remoteControlManager.setSenderSocket(roomId, senderId);
+    announceControlState(roomId);
   }
 
   const isVcamBridged = (roomId) => Boolean(config.hasLocalVcamBridge && config.hasLocalVcamBridge(roomId));
@@ -302,7 +351,7 @@ export function setupSignaling(httpServer, config, logger) {
             staleSock.leave(roomId);
             staleSock.disconnect(true);
           }
-          io.to(roomId).emit('peer:left', { role: 'sender', peerId: result.evictedSenderId });
+          io.to(roomId).emit('peer:left', { role: 'sender', peerId: result.evictedSenderId, replaced: true });
         }
 
         socket.join(roomId);
@@ -311,7 +360,8 @@ export function setupSignaling(httpServer, config, logger) {
         if (result.role === 'sender') {
           // In a studio room only the active camera's PC is the one being controlled; a second camera joining must not
           // take that over (and must not end remote control when it leaves).
-          if (roomManager.getRoom(roomId)?.senderSocketId === socket.id) {
+          const isControllable = isActiveSender(socket.id, roomId);
+          if (isControllable) {
             remoteControlManager.setSenderSocket(roomId, socket.id);
           }
           const viewerQuality = {};
@@ -323,12 +373,9 @@ export function setupSignaling(httpServer, config, logger) {
           if (Object.keys(viewerQuality).length > 0) {
             result.viewerQuality = viewerQuality;
           }
-          result.controlState = {
-            enabled: remoteControlManager.isControlEnabled(roomId),
-            sessionPin: remoteControlManager.getSessionPin(roomId),
-            hasController: Boolean(remoteControlManager.getActiveController(roomId)),
-            hasPermanentPassword: remoteControlManager.hasPermanentPassword()
-          };
+          result.controlState = isControllable
+            ? { ...describeControlState(roomId), sessionPin: remoteControlManager.getSessionPin(roomId) }
+            : { enabled: false, sessionPin: null, hasController: false, controllerId: null, hasPermanentPassword: remoteControlManager.hasPermanentPassword() };
         } else {
           result.controlState = {
             enabled: remoteControlManager.isControlEnabled(roomId),
@@ -339,6 +386,11 @@ export function setupSignaling(httpServer, config, logger) {
 
         if (typeof callback === 'function') {
           callback(result);
+        }
+
+        if (result.evictedSenderId) {
+          // The viewers saw a sender leave; tell them that remote control and its controller are unchanged.
+          announceControlState(roomId);
         }
 
         // A consumer may already be waiting on /stream/:roomId before the sender joins
@@ -697,10 +749,7 @@ export function setupSignaling(httpServer, config, logger) {
               reason: 'left_room'
             });
           }
-          io.to(membership.roomId).emit('control:state', {
-            enabled: remoteControlManager.isControlEnabled(membership.roomId),
-            hasController: false
-          });
+          announceControlState(membership.roomId);
         }
       }
 
@@ -761,7 +810,7 @@ export function setupSignaling(httpServer, config, logger) {
         })) : [];
         io.to(roomId).emit('studio:cameras', { cameras });
         if (promotedSenderId) {
-          remoteControlManager.setSenderSocket(roomId, promotedSenderId);
+          handControlToSender(roomId, promotedSenderId);
           io.to(roomId).emit('studio:switched', { activeCameraId: promotedSenderId });
           for (const viewerId of room.viewerSocketIds) {
             io.to(promotedSenderId).emit('studio:activate', { viewerId });
@@ -781,11 +830,7 @@ export function setupSignaling(httpServer, config, logger) {
     function announceLeaseExpiry(roomId) {
       const timer = setTimeout(() => {
         if (roomManager.getRoom(roomId) && !remoteControlManager.getActiveController(roomId)) {
-          io.to(roomId).emit('control:state', {
-            enabled: remoteControlManager.isControlEnabled(roomId),
-            hasController: false,
-            hasPermanentPassword: remoteControlManager.hasPermanentPassword()
-          });
+          announceControlState(roomId);
         }
       }, remoteControlManager.gracePeriodMs + 250);
       timer.unref();
@@ -810,7 +855,7 @@ export function setupSignaling(httpServer, config, logger) {
         }
         const { roomId, enabled, pin } = payload;
         const membership = roomManager.getMembership(socket.id);
-        const isRoomSender = Boolean(membership && membership.roomId === roomId && membership.role === 'sender');
+        const isRoomSender = isActiveSender(socket.id, roomId);
         // The sender page may switch control on before it has joined the room; the shared access PIN is accepted for that
         // one case only. A socket that already sits in a room as a viewer (or in another room) can never use it, and a
         // not-yet-joined caller is never told the session PIN (the real sender receives it in its join acknowledgement).
@@ -828,8 +873,14 @@ export function setupSignaling(httpServer, config, logger) {
           isPreJoinOwner = pinCheck.ok && roomManager.validateRoomId(roomId) && !(currentRoom && currentRoom.senderSocketId);
         }
         if (!isRoomSender && !isPreJoinOwner) {
+          const isOtherCamera = Boolean(membership && membership.roomId === roomId && membership.role === 'sender');
           if (typeof callback === 'function') {
-            callback({ success: false, error: 'Unauthorized. Only sender can toggle remote control.' });
+            callback({
+              success: false,
+              error: isOtherCamera
+                ? 'Another camera of this studio room is live. Remote control works only for the camera that viewers see.'
+                : 'Unauthorized. Only sender can toggle remote control.'
+            });
           }
           return;
         }
@@ -850,11 +901,7 @@ export function setupSignaling(httpServer, config, logger) {
           io.to(res.revokedControllerId).emit('control:revoked', { reason: 'control_disabled' });
         }
 
-        io.to(roomId).emit('control:state', {
-          enabled: Boolean(enabled),
-          hasController: Boolean(remoteControlManager.getActiveController(roomId)),
-          hasPermanentPassword: remoteControlManager.hasPermanentPassword()
-        });
+        announceControlState(roomId);
 
         if (typeof callback === 'function') {
           callback({
@@ -882,9 +929,7 @@ export function setupSignaling(httpServer, config, logger) {
           return;
         }
         const { roomId } = payload;
-        const membership = roomManager.getMembership(socket.id);
-        const isAuthorizedSender = Boolean(membership && membership.roomId === roomId && membership.role === 'sender');
-        if (!isAuthorizedSender) {
+        if (!isActiveSender(socket.id, roomId)) {
           if (typeof callback === 'function') {
             callback({ success: false, error: 'Unauthorized. Only sender can regenerate PIN.' });
           }
@@ -927,14 +972,7 @@ export function setupSignaling(httpServer, config, logger) {
         const res = remoteControlManager.setPermanentPassword(payload.password);
         if (res.success) {
           logger.info(`Permanent control password updated by sender ${socket.id}`);
-          const targetRoomId = membership ? membership.roomId : null;
-          if (targetRoomId) {
-            io.to(targetRoomId).emit('control:state', {
-              enabled: remoteControlManager.isControlEnabled(targetRoomId),
-              hasController: Boolean(remoteControlManager.getActiveController(targetRoomId)),
-              hasPermanentPassword: true
-            });
-          }
+          announceControlState(membership.roomId);
         }
         if (typeof callback === 'function') {
           callback(res);
@@ -961,14 +999,7 @@ export function setupSignaling(httpServer, config, logger) {
         }
 
         const res = remoteControlManager.clearPermanentPassword();
-        const targetRoomId = membership ? membership.roomId : null;
-        if (targetRoomId) {
-          io.to(targetRoomId).emit('control:state', {
-            enabled: remoteControlManager.isControlEnabled(targetRoomId),
-            hasController: Boolean(remoteControlManager.getActiveController(targetRoomId)),
-            hasPermanentPassword: false
-          });
-        }
+        announceControlState(membership.roomId);
         if (typeof cb === 'function') {
           cb(res);
         }
@@ -1014,6 +1045,9 @@ export function setupSignaling(httpServer, config, logger) {
 
         if (leaseResult.success) {
           logger.info(`Control lease granted to viewer ${socket.id} in room "${roomId}" (reconnected: ${Boolean(leaseResult.reconnected)})`);
+          if (leaseResult.previousControllerId) {
+            controlBridge.releaseAll(); // the "up" of whatever was held on the lost connection never arrives
+          }
           const room = roomManager.getRoom(roomId);
           if (room && room.senderSocketId) {
             io.to(room.senderSocketId).emit('control:controller-joined', {
@@ -1021,11 +1055,7 @@ export function setupSignaling(httpServer, config, logger) {
               reconnected: Boolean(leaseResult.reconnected)
             });
           }
-          io.to(roomId).emit('control:state', {
-            enabled: true,
-            hasController: true,
-            controllerId: socket.id
-          });
+          announceControlState(roomId);
         } else {
           logger.warn(`Control lease request rejected for ${socket.id} in room "${roomId}": ${leaseResult.error}`);
         }
@@ -1064,11 +1094,7 @@ export function setupSignaling(httpServer, config, logger) {
               reason: 'released'
             });
           }
-          io.to(roomId).emit('control:state', {
-            enabled: remoteControlManager.isControlEnabled(roomId),
-            hasController: false,
-            inGrace: false
-          });
+          announceControlState(roomId);
         }
         if (typeof callback === 'function') {
           callback(res);
@@ -1085,8 +1111,7 @@ export function setupSignaling(httpServer, config, logger) {
     socket.on('control:revoke', (payload, callback) => {
       try {
         const roomId = payload && payload.roomId;
-        const membership = roomManager.getMembership(socket.id);
-        if (!membership || membership.role !== 'sender' || !roomId) {
+        if (!isActiveSender(socket.id, roomId)) {
           if (typeof callback === 'function') {
             callback({ success: false, error: 'Unauthorized.' });
           }
@@ -1098,11 +1123,7 @@ export function setupSignaling(httpServer, config, logger) {
           controlBridge.releaseAll();
           logger.info(`Sender ${socket.id} revoked control for ${res.revokedControllerId} in room "${roomId}"`);
           io.to(res.revokedControllerId).emit('control:revoked', { reason: 'revoked_by_host' });
-          io.to(roomId).emit('control:state', {
-            enabled: remoteControlManager.isControlEnabled(roomId),
-            hasController: false,
-            inGrace: false
-          });
+          announceControlState(roomId);
         }
         if (typeof callback === 'function') {
           callback({ success: true, revoked: Boolean(res.revokedControllerId) });
@@ -1115,20 +1136,32 @@ export function setupSignaling(httpServer, config, logger) {
       }
     });
 
+    // Remote Desktop Control: the sender page lost or found its helper again. Only the viewer in control needs to know.
+    socket.on('control:helper-state', (payload) => {
+      if (!payload || typeof payload !== 'object' || typeof payload.available !== 'boolean' || !isActiveSender(socket.id, payload.roomId)) {
+        return;
+      }
+      const controller = remoteControlManager.getActiveController(payload.roomId);
+      if (controller && roomManager.getRoom(payload.roomId).viewerSocketIds.has(controller.controllerSocketId)) {
+        io.to(controller.controllerSocketId).emit('control:helper-state', { available: payload.available });
+      }
+    });
+
     // Remote Desktop Control: Fallback signaling input relay
     socket.on('control:input', (payload) => {
       try {
-        if (!payload || typeof payload !== 'object' || typeof payload.roomId !== 'string' || !payload.event) {
+        if (!payload || typeof payload !== 'object' || typeof payload.roomId !== 'string' || !payload.event || typeof payload.event !== 'object') {
           return;
         }
-        const { roomId, event } = payload;
+        const { roomId } = payload;
+        const event = toFlatEvent(payload.event);
         const membership = roomManager.getMembership(socket.id);
         if (!membership || membership.roomId !== roomId) {
           return;
         }
         // A remote controller may drive the pointer and keyboard but must not touch the host's safety controls:
         // emergency_stop / reset_emergency_stop belong to the person sitting at the PC, and text input is bounded.
-        if (typeof event !== 'object' || !ControllerEventTypes.has(event.type) ||
+        if (!ControllerEventTypes.has(event.type) ||
           (event.type === 'text' && (typeof event.text !== 'string' || event.text.length > 1000))) {
           return;
         }
@@ -1165,28 +1198,21 @@ export function setupSignaling(httpServer, config, logger) {
     socket.on('control:local-input', (inputEvent) => {
       try {
         const membership = roomManager.getMembership(socket.id);
-        if (!membership || membership.role !== 'sender') {
+        if (!membership || !isActiveSender(socket.id, membership.roomId)) {
+          return;
+        }
+        if (!inputEvent || typeof inputEvent !== 'object' || !ControllerEventTypes.has(inputEvent.type)) {
           return;
         }
         // Drives the helper on THIS server's PC, so only a sender whose host has switched remote control on may do it.
-        if (!remoteControlManager.isControlEnabled(membership.roomId)) {
-          return;
-        }
-        if (!inputEvent || typeof inputEvent !== 'object') {
+        // Letting go of everything stays possible afterwards: switching it off is exactly when keys may still be held.
+        if (inputEvent.type !== 'release_all' && !remoteControlManager.isControlEnabled(membership.roomId)) {
           return;
         }
         if (config.enableControlBridge === false) {
           return;
         }
-        if (!controlBridge.isConnected()) {
-          controlBridge.connect().then((ok) => {
-            if (ok) {
-              controlBridge.sendInput(inputEvent);
-            }
-          }).catch(() => {});
-          return;
-        }
-        controlBridge.sendInput(inputEvent);
+        controlBridge.deliverInput(inputEvent);
       } catch (err) {
         logger.error(`Error in control:local-input: ${err.message}`);
       }
@@ -1296,7 +1322,10 @@ export function setupSignaling(httpServer, config, logger) {
       }
       const targetCameraId = payload && payload.cameraId;
       if (targetCameraId && room.senderSocketIds && room.senderSocketIds.has(targetCameraId)) {
-        room.senderSocketId = targetCameraId;
+        if (room.senderSocketId !== targetCameraId) {
+          room.senderSocketId = targetCameraId;
+          handControlToSender(membership.roomId, targetCameraId);
+        }
         if (config.mjpegStreamer) {
           syncMjpegDemand(membership.roomId);
         }

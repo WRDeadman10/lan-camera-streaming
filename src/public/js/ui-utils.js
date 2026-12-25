@@ -166,6 +166,8 @@ async function isSameServerInstance(origin, instanceId) {
   }
 }
 
+const NotLocalServerKey = 'lancam_server_not_on_this_pc';
+
 /**
  * Origin at which THIS PC reaches the server that served the page, or null when that server is not on this PC.
  * A server on another machine (a cloud VM, another LAN host) must never be reported as "localhost": the port it
@@ -191,11 +193,19 @@ export async function fetchLocalServerOrigin() {
     if (!data.instanceId) {
       return null;
     }
+    // On any other PC these two requests fail, and the browser reports each as an error in its console. Once is enough.
+    const store = typeof sessionStorage !== 'undefined' ? sessionStorage : null;
+    if (store && store.getItem(NotLocalServerKey) === data.instanceId) {
+      return null;
+    }
     for (const candidateHost of ['localhost', '127.0.0.1']) {
       const candidate = `${data.protocol}://${candidateHost}:${data.port}`;
       if (await isSameServerInstance(candidate, data.instanceId)) {
         return candidate;
       }
+    }
+    if (store) {
+      store.setItem(NotLocalServerKey, data.instanceId);
     }
     return null;
   } catch (err) {

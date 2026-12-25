@@ -18,9 +18,9 @@ test('Signaling Control Events — Sender enables control, generates PIN, viewer
   const tmpAuthFile = path.join(os.tmpdir(), `test-sig-ctrl-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
   const config = loadConfig({
     PORT: '3045',
-    ACCESS_PIN: 'testpin123',
-    controlAuthFilePath: tmpAuthFile
+    ACCESS_PIN: 'testpin123'
   });
+  config.controlAuthFilePath = tmpAuthFile; // the default is the real password file of this user
   const logger = new Logger('error');
   const { httpServer } = createServer(config, logger);
   const { remoteControlManager } = setupSignaling(httpServer, config, logger);
