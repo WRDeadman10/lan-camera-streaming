@@ -453,6 +453,18 @@ describe('Mobile Remote Control UI and Interaction Engine Verification', () => {
     assert.ok(zoomed.zoom.scale > 2.4);
   });
 
+  test('a zoom that was undone while typing does not come back', () => {
+    const phone = openPhone();
+    phone.controller.openKeyboard();
+    phone.setKeyboardHeight(300);
+    phone.zoom.setZoom(2.0);
+    phone.zoom.resetZoom();
+    phone.setKeyboardHeight(340); // for example the suggestion bar
+    assert.strictEqual(phone.zoom.scale, 1.0);
+    phone.controller.dismissKeyboard();
+    assert.strictEqual(phone.zoom.scale, 1.0);
+  });
+
   test('slow two-finger scrolling adds up, and a slow press is still a click', () => {
     const phone = openPhone();
     const fingers = (y) => [[150, y], [200, y]];

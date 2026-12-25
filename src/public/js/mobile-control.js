@@ -122,7 +122,7 @@ export class MobileRemoteController {
     this.typedValue = TypingPad;
     this.pictureWidth = 0; // width of the whole picture on this screen that is kept while the keyboard opens and closes
     this.wasPictureFitted = true; // the user has not zoomed, so there is no zoom to keep when the keyboard closes
-    this.fittedScale = 1.0;
+    this.handledScale = 1.0; // tells a zoom of the user from moving the view, which reports a change as well
     this.isFittingPicture = false;
     this.typingSize = '';
     this.wasKeyboardSeen = false;
@@ -517,7 +517,7 @@ export class MobileRemoteController {
       const scale = this.pictureWidth / box.width;
       this.zoomController.setZoom(scale < 1.1 ? 1.0 : scale);
       this._panToCursor(rect, box);
-      this.fittedScale = this.zoomController.scale;
+      this.handledScale = this.zoomController.scale;
       this.isFittingPicture = false;
     }
     this.updateCursorOverlay(this.normX, this.normY);
@@ -807,8 +807,9 @@ export class MobileRemoteController {
     if (this.zoomController) {
       this.zoomController.onZoomChange = (state) => {
         this._updateZoomIndicator();
-        if (this.isTyping && !this.isFittingPicture && Math.abs(state.scale - this.fittedScale) > 0.001) {
+        if (this.isTyping && !this.isFittingPicture && Math.abs(state.scale - this.handledScale) > 0.001) {
           const rect = this.containerElement.getBoundingClientRect();
+          this.handledScale = state.scale;
           this.wasPictureFitted = false;
           this.pictureWidth = state.scale <= 1.001 ? 0 : this._getPictureBox(rect).width * state.scale;
         }

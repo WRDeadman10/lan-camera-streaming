@@ -51,7 +51,7 @@ The project is feature-complete across all 16 proposed ecosystem phases and veri
 | Hosted (Oracle) topology + full audit (ADR-051, ADR-052) | **Delivered and tested, not yet verified on the real VM.** The sender page reaches the helper directly on the user's PC (`helper-transport.js`), the server never dials a helper unless `ENABLE_CONTROL_BRIDGE=true`; `HOSTED=true` mode; helper gated by Host/Origin allow-list with a native consent dialog; ~25 server/browser/helper defects fixed (path traversal, control credential bypass, rate limit, room switching, double input, leaks). Board: `docs/kanban.md`; operations: `docs/deployment.md` |
 | Automated tests | `npm test` 311/311 (was 177 pass / 3 fail / 10 cancelled at the start of the audit); `helper-tests.exe` passes; live probe of the helper exe 27/27 (script not in the repo, see "How to test the native sender" for the isolation method) |
 
-Version: `package.json` is 1.0.45.
+Version: `package.json` is 1.0.49.
 
 ## Read before implementation
 
@@ -105,7 +105,8 @@ Version: `package.json` is 1.0.45.
 ## Modified files (2026-12-25: ADR-060 typing and touch on phones)
 
 - `src/public/js/mobile-control.js` (typing layout, `diffTypedText()`, touch fixes), `zoom-controller.js`, `viewer.js` (`getFullscreenTarget()`), `ui-utils.js` (dialogs follow the visible part of the page), `viewer.html` (hidden input inside `#videoWrapper`, more keys in the bar), `css/style.css`.
-- Tests: `mobile-control-ui`, `shared-ux`, `viewer-ux`. The whole suite passes (685).
+- Tests: `mobile-control-ui`, `shared-ux`, `viewer-ux`. The whole suite passes (690).
+- Released as 1.0.49 (server only; the helper and the driver stay at 1.0.48).
 - Checked in Chrome with a simulated phone keyboard (390x844, 844x390, 320x568, fullscreen). **Next task:** the same on a real Android phone and iPhone.
 
 ## Modified files (2026-12-25: ADR-059 remote control and RDP audit)
