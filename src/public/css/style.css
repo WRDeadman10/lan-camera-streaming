@@ -9,7 +9,7 @@
   --border-focus: #38bdf8;
   --text-primary: #f8fafc;
   --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-muted: #8494aa;
   --accent-emerald: #10b981;
   --accent-emerald-hover: #059669;
   --accent-emerald-glow: rgba(16, 185, 129, 0.2);
@@ -332,6 +332,13 @@ video {
   -webkit-touch-callout: none;
 }
 
+/* The sender preview has no pinch gesture of its own: a swipe on it scrolls the phone page. */
+#videoContainer,
+#videoContainer video {
+  touch-action: pan-y;
+  overscroll-behavior: auto;
+}
+
 #remoteVideo,
 #remoteCanvas {
   touch-action: none;
@@ -420,7 +427,7 @@ video {
   right: auto;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   gap: 8px;
   background-color: var(--bg-surface);
   border-top: 1px solid var(--border-subtle);
@@ -476,6 +483,25 @@ video {
   }
 }
 
+/* A mouse cannot swipe the ribbon and its scrollbar is hidden, so wrap it there. Touch keeps the single row (ADR-043). */
+@media (hover: hover) and (pointer: fine) and (min-width: 769px) {
+  .viewport-pane > .video-hud {
+    flex-wrap: wrap;
+  }
+}
+
+/* Phones, upright or sideways: the most used actions come first in the swipeable row */
+@media (max-width: 480px), (max-height: 480px), (max-width: 1100px) and (pointer: coarse) {
+  .viewer-workspace .viewport-pane > .video-hud #btnHudFullscreen {
+    order: -2;
+  }
+
+  .viewer-workspace .viewport-pane > .video-hud #btnHudControl,
+  .viewer-workspace .viewport-pane > .video-hud #hudControlPill {
+    order: -1;
+  }
+}
+
 .hud-btn {
   background: transparent;
   border: none;
@@ -493,6 +519,11 @@ video {
 .hud-btn:hover {
   color: var(--text-primary);
   background-color: rgba(255, 255, 255, 0.15);
+}
+
+.hud-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .hud-btn svg {
@@ -693,9 +724,26 @@ input:focus, select:focus {
   transition: all 0.15s ease;
 }
 
+/* The Control PIN field holds two inline buttons: Copy sits to the left of New */
+#btnCopyControlPin {
+  right: 58px;
+}
+
+#controlPinDisplay {
+  padding-right: 112px;
+}
+
 .btn-action-inline:hover {
   background-color: var(--border-medium);
   color: var(--text-primary);
+}
+
+/* Locked while a session runs */
+.form-group input:disabled,
+.form-group select:disabled,
+.btn-action-inline:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 /* Action Buttons */
@@ -752,11 +800,11 @@ input:focus, select:focus {
 }
 
 .btn-danger {
-  background-color: var(--accent-red);
+  background-color: #dc2626;
   color: #ffffff;
 }
 .btn-danger:hover:not(:disabled) {
-  background-color: var(--accent-red-hover);
+  background-color: #b91c1c;
 }
 
 .btn-secondary {
@@ -924,6 +972,28 @@ input:focus, select:focus {
 
 .collapsible-summary:hover {
   color: var(--text-primary);
+}
+
+/* display: flex removes the native disclosure marker */
+.collapsible-summary::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin: 0 4px 0 8px;
+  flex-shrink: 0;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+  transition: transform 0.15s;
+}
+
+details[open] > .collapsible-summary::after {
+  transform: rotate(-135deg);
+}
+
+/* Collapsed Session Setup keeps Start / Stop visible */
+#sessionSetupCard.setup-collapsed #setupFormBody > *:not(.action-buttons-group) {
+  display: none !important;
 }
 
 .collapsible-body {
@@ -1326,20 +1396,6 @@ input:focus, select:focus {
   overflow-y: auto;
 }
 
-.hub-badge-row {
-  margin-bottom: 12px;
-}
-
-.hub-pill {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--accent-cyan);
-  background: rgba(6, 182, 212, 0.1);
-  border: 1px solid rgba(6, 182, 212, 0.25);
-  padding: 3px 8px;
-  border-radius: var(--radius-pill);
-}
-
 .header-meta {
   font-size: 0.78rem;
   font-family: monospace;
@@ -1493,6 +1549,12 @@ input:focus, select:focus {
   overflow-y: auto;
 }
 
+.hub-qr-card .card-header {
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
 .hub-qr-badge {
   font-size: 0.7rem;
   font-weight: 600;
@@ -1534,7 +1596,7 @@ input:focus, select:focus {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
-  margin-bottom: 12px;
+  margin-top: 12px;
 }
 
 .mode-item {
@@ -1780,7 +1842,7 @@ input:focus, select:focus {
   display: flex;
 }
 .oled-saver-hint {
-  color: rgba(255, 255, 255, 0.28);
+  color: rgba(255, 255, 255, 0.45);
   font-size: 0.8rem;
   text-transform: uppercase;
   letter-spacing: 0.12em;
@@ -1944,7 +2006,7 @@ input:focus, select:focus {
   background: rgba(16, 185, 129, 0.2);
   border: 1px solid var(--accent-emerald);
   color: var(--accent-emerald);
-  padding: 4px 12px;
+  padding: 2px 4px 2px 12px;
   border-radius: var(--radius-pill);
   font-size: 0.78rem;
   font-weight: 600;
@@ -1988,11 +2050,12 @@ input:focus, select:focus {
 }
 
 .control-release-btn {
-  background: var(--accent-red);
+  background: #dc2626;
   color: white;
   border: none;
   border-radius: var(--radius-pill);
-  padding: 2px 8px;
+  min-height: 24px;
+  padding: 4px 12px;
   font-size: 0.72rem;
   font-weight: 700;
   cursor: pointer;
@@ -2000,7 +2063,13 @@ input:focus, select:focus {
 }
 
 .control-release-btn:hover {
-  background: var(--accent-red-hover);
+  background: #b91c1c;
+}
+
+@media (pointer: coarse) {
+  .control-release-btn {
+    min-height: 32px;
+  }
 }
 
 .hud-btn.active-control {
@@ -2029,6 +2098,10 @@ input:focus, select:focus {
   border-radius: var(--radius-lg);
   width: 100%;
   max-width: 440px;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
   box-shadow: var(--shadow-md);
   overflow: hidden;
   animation: modal-enter 0.2s ease-out;
@@ -2051,6 +2124,7 @@ input:focus, select:focus {
   justify-content: space-between;
   padding: 14px 18px;
   border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
 }
 
 .modal-header h3 {
@@ -2078,6 +2152,8 @@ input:focus, select:focus {
 
 .modal-body {
   padding: 18px;
+  overflow-y: auto;
+  min-height: 0;
 }
 
 .modal-footer {
@@ -2088,16 +2164,17 @@ input:focus, select:focus {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .btn-danger {
-  background: var(--accent-red);
+  background: #dc2626;
   color: white;
   border: 1px solid var(--accent-red-hover);
 }
 
 .btn-danger:hover {
-  background: var(--accent-red-hover);
+  background: #b91c1c;
 }
 
 .btn-sm {
@@ -2216,11 +2293,14 @@ input:focus, select:focus {
   flex-direction: column;
   overflow: hidden;
   transform: translateX(100%);
-  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+  visibility: hidden; /* keeps the closed drawer out of the Tab order */
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0.28s;
 }
 
 .chat-drawer.open {
   transform: translateX(0);
+  visibility: visible;
+  transition-delay: 0s;
 }
 
 /* Chat Header */
@@ -2345,7 +2425,7 @@ input:focus, select:focus {
   flex-shrink: 0;
 }
 
-.chat-name-input {
+.chat-drawer .chat-name-input {
   flex: 1;
   background-color: #2a3942;
   border: 1px solid #3b4a54;
@@ -2356,7 +2436,8 @@ input:focus, select:focus {
   outline: none;
 }
 
-.chat-name-input:focus {
+.chat-drawer .chat-name-input:focus {
+  box-shadow: none;
   border-color: #00a884;
 }
 
@@ -2500,14 +2581,26 @@ input:focus, select:focus {
   align-items: center;
 }
 
-.chat-input {
+.chat-input-wrapper:focus-within {
+  outline: 2px solid var(--accent-cyan);
+}
+
+.chat-drawer .chat-input {
   width: 100%;
+  height: 24px;
+  padding: 0;
   background: transparent;
   border: none;
+  border-radius: 0;
+  box-shadow: none;
   outline: none;
   color: #d1d7db;
   font-size: 0.88rem;
   font-family: inherit;
+}
+
+.chat-drawer .chat-input:focus-visible {
+  outline: none !important; /* the rounded wrapper shows the focus ring */
 }
 
 .chat-input::placeholder {
@@ -2562,6 +2655,21 @@ input:focus, select:focus {
 body.chat-drawer-open {
   overflow: hidden !important;
   touch-action: none !important;
+}
+
+/* Landscape: the drawer covers only a part of the page, so the video beside it stays clear and usable (ADR-036) */
+@media (orientation: landscape) and (min-width: 681px) {
+  .chat-backdrop,
+  .chat-backdrop.open {
+    background: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    pointer-events: none;
+  }
+
+  body.chat-drawer-open {
+    touch-action: auto !important;
+  }
 }
 
 /* Portrait and small mobile screens (<= 680px) */
@@ -2701,8 +2809,8 @@ body.chat-drawer-open {
     padding-bottom: max(6px, env(safe-area-inset-bottom));
   }
 
-  .chat-input,
-  .chat-name-input {
+  .chat-drawer .chat-input,
+  .chat-drawer .chat-name-input {
     font-size: 14px;
   }
 
@@ -2798,6 +2906,11 @@ body.chat-drawer-open {
 
 .floating-zoom-btn:active {
   transform: scale(0.94);
+}
+
+.floating-zoom-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .floating-zoom-btn svg {
@@ -2984,7 +3097,8 @@ body.chat-drawer-open {
   box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.7);
   padding: 16px 20px max(16px, env(safe-area-inset-bottom)) 20px;
   transform: translateY(100%);
-  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  visibility: hidden; /* keeps the closed sheet out of the Tab order */
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0.25s;
   -webkit-overflow-scrolling: touch;
   touch-action: pan-y;
   overscroll-behavior: contain;
@@ -2992,6 +3106,8 @@ body.chat-drawer-open {
 
 .control-bottom-sheet.open {
   transform: translateY(0);
+  visibility: visible;
+  transition-delay: 0s;
 }
 
 .control-bottom-sheet .sheet-header {
@@ -3221,6 +3337,7 @@ body.chat-drawer-open {
   align-items: center;
   gap: 8px;
   pointer-events: none;
+  width: max-content;
   max-width: 90vw;
 }
 
@@ -3240,7 +3357,6 @@ body.chat-drawer-open {
   transform: translateY(12px) scale(0.95);
   transition: opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
   text-align: center;
-  white-space: nowrap;
 }
 
 .app-toast.visible {
@@ -3295,6 +3411,17 @@ body.chat-drawer-open {
   outline-offset: 2px !important;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+  }
+}
+
 /* Mobile Touch Target Refinements */
 @media (max-width: 768px) {
   .viewport-pane > .video-hud .hud-btn {
@@ -3303,7 +3430,38 @@ body.chat-drawer-open {
   }
   .btn-action-inline {
     min-width: 44px;
-    height: 34px;
+    height: auto;
+    top: 1px;
+    bottom: 1px;
+  }
+
+  .control-bottom-sheet .sheet-close-btn,
+  .btn-close-modal {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .btn-ghost-sm,
+  .btn-ghost-xs,
+  .header-link {
+    min-height: 32px;
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
+/* iOS zooms the page when a focused field has text below 16px */
+@media (pointer: coarse) {
+  input[type="text"],
+  input[type="password"],
+  select {
+    font-size: 16px !important;
+  }
+
+  /* The larger text does not fit between the vertical paddings some selects set inline */
+  select {
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
   }
 }
 
@@ -3335,6 +3493,32 @@ body.chat-drawer-open {
   #shareQrCard > div[style*="justify-content: space-between"] {
     flex-wrap: wrap;
     gap: 4px;
+  }
+}
+
+/* Tablet and phone landscape: one swipeable row of vitals instead of words stacked on several lines */
+@media (orientation: landscape) and (max-width: 1100px) {
+  .vitals-bar {
+    overflow-x: auto;
+    overflow-y: hidden;
+    justify-content: flex-start;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+  }
+
+  .vitals-bar::-webkit-scrollbar {
+    display: block;
+    height: 3px;
+  }
+
+  .vitals-bar::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.25);
+    border-radius: 3px;
+  }
+
+  .vital-item {
+    flex: 0 0 auto;
+    white-space: nowrap;
   }
 }
 
@@ -3434,4 +3618,43 @@ body.chat-drawer-open {
     min-width: 0;
     max-width: none;
   }
+}
+
+/* Viewer overlay (join form, disconnect message): scrolls when the video pane is too low for it */
+.viewer-workspace .video-overlay-msg {
+  overflow-y: auto;
+  justify-content: safe center;
+  touch-action: pan-y;
+}
+
+.viewer-workspace .video-overlay-msg > * {
+  flex-shrink: 0;
+}
+
+#overlayErrorAlert {
+  width: 100%;
+  max-width: 320px;
+}
+
+@media (max-width: 480px), (max-height: 480px) {
+  .viewer-workspace .video-overlay-msg {
+    padding: 10px 14px;
+  }
+
+  .viewer-workspace .video-overlay-msg .overlay-icon {
+    display: none;
+  }
+}
+
+/* Remote-control toolbar open outside fullscreen: page content and the chat button stay clear of it */
+body.control-toolbar-open .app-workspace {
+  padding-bottom: calc(66px + env(safe-area-inset-bottom));
+}
+
+body.control-toolbar-open .chat-floating-btn {
+  bottom: calc(72px + env(safe-area-inset-bottom));
+}
+
+body.control-toolbar-open.control-keyboard-open .chat-floating-btn {
+  bottom: calc(120px + env(safe-area-inset-bottom));
 }

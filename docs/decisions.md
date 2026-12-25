@@ -1271,6 +1271,17 @@ With the server on an Oracle VM (`https://lan-camera.duckdns.org`) and the helpe
 - **Result (same machine):** hosted route 24 fps visible and hidden, local route about 25 fps, 14 fps on a 1 Mbit/s uplink with 200 ms round trip. DirectShow 30 fps without color bars.
 - **Known limits:** Windows gives the browser of a hidden page less CPU, so on a fully loaded PC the rate still falls. On a hosted server every frame still travels PC -> server -> PC; feeding the driver on the PC directly would need an authenticated local endpoint in the driver.
 
+## ADR-058 — UX audit: every state names itself and offers one next step
+
+**Status:** accepted (2026-12-25)
+
+- **Problem (owner):** a full UX audit of hub, sender and viewer. 117 problems were reproduced in Chrome in five sizes (desktop, laptop, tablet, phone upright and sideways), 16 of them serious; all are fixed and were retested by somebody who did not write the fix.
+- **Viewer states:** the overlay inside the video area is the only place for joining, waiting and errors. Leaving shows the join form there instead of the sidebar join card (replaces that part of ADR-047). While the viewer is in a room the sidebar with Leave stays visible, also without a picture. A sender that pressed Stop is reported differently from one that disappeared.
+- **Fullscreen and control:** only the fullscreen element is drawn, so toolbar, sheets, dialog, toasts and chat move into `#videoWrapper` while it is fullscreen and back afterwards. Touch devices no longer enter fullscreen by themselves. Every key except Esc goes to the remote PC; **Ctrl+Alt+Shift+Q** releases control. Mirror and Rotate are off while controlling, because clicks are translated for an upright picture.
+- **Sender:** Stop stays visible when the setup is collapsed. Room ID, PIN and Transport Mode are locked while live. The microphone box works while live. Taking control is announced to the PC owner. The share link uses the LAN address when the page runs on localhost, and carries `mode=tunnel-relay` in fallback rooms. "Gen" makes a random room id; the prefilled default stays `123`.
+- **Wording:** "Access PIN" joins a room, "Control PIN" takes control, "sender" instead of "host". The chat no longer claims to be encrypted.
+- **Accessibility:** dialogs go through `openModal()`/`closeModal()` (focus moves in and back, the page behind is inert); status changes are announced; page zoom is allowed; reduced motion is respected.
+
 ## Open decisions to revisit after the first working stream
 
 - Whether to code-sign the installer and executables (ADR-024).

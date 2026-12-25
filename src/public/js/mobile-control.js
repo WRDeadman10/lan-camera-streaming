@@ -39,6 +39,8 @@ export class MobileRemoteController {
     // Active held modifier keys
     this.heldModifiers = new Set();
 
+    this.isGranted = false;
+
     // Touch gesture tracking state
     this.touchStartTime = 0;
     this.touchStartX = 0;
@@ -107,16 +109,36 @@ export class MobileRemoteController {
   }
 
   /**
-   * Called when control lease is acquired by this viewer.
+   * Called when control lease is acquired by this viewer, and again on every control state update while it is held.
    */
   onControlGranted() {
+    if (!this.isGranted) {
+      this.isGranted = true;
+      if (this.toolbar) {
+        this.toolbar.style.display = 'flex';
+      }
+      this.setToolbarCollapsed(false);
+    }
+    this.updateCursorOverlay(this.normX, this.normY);
+  }
+
+  /**
+   * Collapse the toolbar to its "Controls" pill, or open it again.
+   * @param {boolean} isCollapsed
+   */
+  setToolbarCollapsed(isCollapsed) {
     if (this.toolbar) {
-      this.toolbar.style.display = 'flex';
-      this.toolbar.classList.remove('collapsed');
+      this.toolbar.classList.toggle('collapsed', isCollapsed);
     }
     if (this.btnExpandToolbar) {
-      this.btnExpandToolbar.style.display = 'none';
+      this.btnExpandToolbar.style.display = this.isGranted && isCollapsed ? 'flex' : 'none';
     }
+    if (isCollapsed) {
+      this.closeAllSheets();
+      this.dismissKeyboard();
+    }
+    // The page keeps space free below its content while the toolbar is open, which moves the video.
+    document.body.classList.toggle('control-toolbar-open', this.isGranted && !isCollapsed);
     this.updateCursorOverlay(this.normX, this.normY);
   }
 
@@ -124,7 +146,9 @@ export class MobileRemoteController {
    * Called when control lease is released, revoked, or lost.
    */
   onControlReleased() {
+    this.isGranted = false;
     this.releaseHeldModifiers();
+    document.body.classList.remove('control-toolbar-open');
     if (this.toolbar) {
       this.toolbar.style.display = 'none';
     }
@@ -221,11 +245,13 @@ export class MobileRemoteController {
    * Open native mobile keyboard by focusing hidden input.
    */
   openKeyboard() {
-    if (this.keyboardInput) {
-      this.keyboardInput.focus();
-    }
+    // The input is inside the bar and cannot take the focus while the bar is hidden.
     if (this.modifierBar) {
       this.modifierBar.style.display = 'flex';
+    }
+    document.body.classList.add('control-keyboard-open');
+    if (this.keyboardInput) {
+      this.keyboardInput.focus();
     }
   }
 
@@ -233,11 +259,30 @@ export class MobileRemoteController {
    * Dismiss mobile keyboard and auxiliary bar.
    */
   dismissKeyboard() {
+    this.releaseHeldModifiers();
     if (this.keyboardInput) {
       this.keyboardInput.blur();
     }
     if (this.modifierBar) {
       this.modifierBar.style.display = 'none';
+    }
+    document.body.classList.remove('control-keyboard-open');
+  }
+
+  /**
+   * Forward typed text. With Ctrl, Alt or Win held a letter or digit goes out as a key, because text is inserted on the
+   * remote PC without regard to held keys and would never become a shortcut.
+   * @private
+   * @param {string} text
+   */
+  _sendTypedText(text) {
+    const isShortcut = this.heldModifiers.has('ControlLeft') || this.heldModifiers.has('AltLeft') || this.heldModifiers.has('MetaLeft');
+    if (isShortcut && /^[a-z]$/i.test(text)) {
+      this.sendControlInput({ type: 'key_tap', code: `Key${text.toUpperCase()}` });
+    } else if (isShortcut && /^[0-9]$/.test(text)) {
+      this.sendControlInput({ type: 'key_tap', code: `Digit${text}` });
+    } else {
+      this.sendControlInput({ type: 'text', text });
     }
   }
 
@@ -251,12 +296,14 @@ export class MobileRemoteController {
       this.heldModifiers.delete(domCode);
       if (btnElement) {
         btnElement.classList.remove('held');
+        btnElement.setAttribute('aria-pressed', 'false');
       }
       this.sendControlInput({ type: 'key_up', code: domCode });
     } else {
       this.heldModifiers.add(domCode);
       if (btnElement) {
         btnElement.classList.add('held');
+        btnElement.setAttribute('aria-pressed', 'true');
       }
       this.sendControlInput({ type: 'key_down', code: domCode });
     }
@@ -275,6 +322,7 @@ export class MobileRemoteController {
     for (let i = 0; i < modButtons.length; i++) {
       if (modButtons[i]) {
         modButtons[i].classList.remove('held');
+        modButtons[i].setAttribute('aria-pressed', 'false');
       }
     }
   }
@@ -407,6 +455,7 @@ export class MobileRemoteController {
         }
       };
     }
+    this._updateZoomIndicator();
   }
 
   /**
@@ -423,6 +472,12 @@ export class MobileRemoteController {
     }
     if (this.btnZoomReset) {
       this.btnZoomReset.style.display = state.scale > 1.05 ? 'flex' : 'none';
+    }
+    if (this.btnZoomOut) {
+      this.btnZoomOut.disabled = state.scale <= 1.001;
+    }
+    if (this.btnZoomIn) {
+      this.btnZoomIn.disabled = state.scale >= this.zoomController.maxScale - 0.001;
     }
   }
 
@@ -476,26 +531,11 @@ export class MobileRemoteController {
     }
 
     if (this.btnCollapseToolbar) {
-      this.btnCollapseToolbar.addEventListener('click', () => {
-        if (this.toolbar) {
-          this.toolbar.classList.add('collapsed');
-        }
-        if (this.btnExpandToolbar) {
-          this.btnExpandToolbar.style.display = 'flex';
-        }
-        this.closeAllSheets();
-      });
+      this.btnCollapseToolbar.addEventListener('click', () => this.setToolbarCollapsed(true));
     }
 
     if (this.btnExpandToolbar) {
-      this.btnExpandToolbar.addEventListener('click', () => {
-        if (this.toolbar) {
-          this.toolbar.classList.remove('collapsed');
-        }
-        if (this.btnExpandToolbar) {
-          this.btnExpandToolbar.style.display = 'none';
-        }
-      });
+      this.btnExpandToolbar.addEventListener('click', () => this.setToolbarCollapsed(false));
     }
 
     // Mode buttons in sheet
@@ -504,6 +544,15 @@ export class MobileRemoteController {
     }
     if (this.btnModeTouch) {
       this.btnModeTouch.addEventListener('click', () => this.setMode('touch'));
+    }
+
+    if (this.modifierBar) {
+      // A tap on Ctrl, Alt or Win must not take the focus from the hidden input: that closes the phone keyboard.
+      this.modifierBar.addEventListener('mousedown', (e) => {
+        if (e.target.closest('button')) {
+          e.preventDefault();
+        }
+      });
     }
 
     // Modifier buttons in auxiliary bar
@@ -595,7 +644,7 @@ export class MobileRemoteController {
       }
       if (e.data) {
         beforeInputHandled = true;
-        this.sendControlInput({ type: 'text', text: e.data });
+        this._sendTypedText(e.data);
       }
     });
 
@@ -624,8 +673,7 @@ export class MobileRemoteController {
         return;
       }
       if (!beforeInputHandled && (e.data || this.keyboardInput.value)) {
-        const text = e.data || this.keyboardInput.value;
-        this.sendControlInput({ type: 'text', text });
+        this._sendTypedText(e.data || this.keyboardInput.value);
       }
       beforeInputHandled = false;
       // Clear buffer so input stays ready for next character
@@ -646,7 +694,7 @@ export class MobileRemoteController {
       if (!target || typeof target.closest !== 'function') {
         return false;
       }
-      return Boolean(target.closest('#mobileControlToolbar, .control-bottom-sheet, #mobileModifierBar, .floating-zoom-controls, .video-hud, button, a, input, select, textarea'));
+      return Boolean(target.closest('#mobileControlToolbar, .control-bottom-sheet, #mobileModifierBar, .floating-zoom-controls, .video-hud, .video-overlay-msg, .modal-overlay, #chatDrawer, #chatBackdrop, button, a, input, select, textarea'));
     };
 
     this.containerElement.addEventListener('touchstart', (e) => {
@@ -830,8 +878,14 @@ export class MobileRemoteController {
         this.longPressTimer = null;
       }
 
+      const isLastFinger = !e.touches || e.touches.length === 0;
+
       if (this.zoomController && this.zoomController.ignoreNextClick) {
         this.isDoubleTapDragging = false;
+        if (isLastFinger) {
+          this.isTwoFingerScrolling = false;
+          this.isLongPressed = false;
+        }
         return;
       }
 
@@ -858,7 +912,7 @@ export class MobileRemoteController {
         }
       }
 
-      if (!e.touches || e.touches.length === 0) {
+      if (isLastFinger) {
         this.isTwoFingerScrolling = false;
         this.isLongPressed = false;
       }

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Viewer - LAN Camera Streaming</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <link rel="icon" type="image/png" href="/favicon.png">
@@ -18,7 +18,7 @@
         <span class="brand-title">LAN Camera <span class="brand-sub">Viewer</span> <span class="brand-version" id="appVersionBadge"></span></span>
       </div>
       <div class="header-status">
-        <span id="statusBadge" class="status-badge status-disconnected">
+        <span id="statusBadge" class="status-badge status-disconnected" role="status">
           <span class="status-indicator"></span>
           <span id="statusText">Disconnected</span>
         </span>
@@ -45,7 +45,7 @@
           </div>
 
           <!-- Floating Zoom Controls (TeamViewer Style) -->
-          <div class="floating-zoom-controls" id="floatingZoomControls">
+          <div class="floating-zoom-controls" id="floatingZoomControls" style="display: none;">
             <button type="button" id="btnFloatingZoomIn" class="floating-zoom-btn" title="Zoom In" aria-label="Zoom In">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="12" y1="5" x2="12" y2="19"/>
@@ -70,9 +70,10 @@
             <div class="overlay-title" id="overlayTitle">Ready to Connect</div>
             <div class="overlay-subtitle" id="overlaySubtitle">Join an active LAN camera broadcast or desktop stream</div>
 
+            <div id="overlayErrorAlert" class="alert alert-danger" role="alert" style="display: none; margin: 12px 0 0; width: 100%; max-width: 320px; font-size: 0.82rem; padding: 8px 10px; border-radius: var(--radius-sm); box-sizing: border-box; text-align: left;"></div>
+
             <!-- Direct Viewport Join Form (Eliminates eye travel to distant sidebar) -->
             <div id="overlayJoinForm" class="overlay-join-form" style="margin-top: 16px; width: 100%; max-width: 320px; text-align: left; background: rgba(15, 23, 42, 0.85); padding: 16px 18px; border-radius: var(--radius-md); border: 1px solid var(--border-medium); box-shadow: 0 10px 25px rgba(0,0,0,0.5); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);">
-              <div id="overlayErrorAlert" class="alert alert-danger" role="alert" style="display: none; margin-bottom: 12px; font-size: 0.82rem; padding: 8px 10px; border-radius: var(--radius-sm);"></div>
               <div class="form-group" style="margin-bottom: 10px;">
                 <label for="overlayRoomId" style="font-size: 0.78rem; font-weight: 500; color: var(--text-secondary); margin-bottom: 4px; display: block;">Room ID</label>
                 <input type="text" id="overlayRoomId" placeholder="Enter Room ID" style="width: 100%; padding: 8px 10px; font-size: 0.9rem; background: rgba(0,0,0,0.5); border: 1px solid var(--border-medium); border-radius: var(--radius-sm); color: var(--text-primary); box-sizing: border-box;">
@@ -81,7 +82,7 @@
                 <label for="overlayAccessPin" style="font-size: 0.78rem; font-weight: 500; color: var(--text-secondary); margin-bottom: 4px; display: block;">Access PIN</label>
                 <div class="input-action-group" style="display: flex;">
                   <input type="text" id="overlayAccessPin" value="123456" class="pin-masked" style="flex: 1; padding: 8px 10px; font-size: 0.9rem; background: rgba(0,0,0,0.5); border: 1px solid var(--border-medium); border-radius: var(--radius-sm) 0 0 var(--radius-sm); color: var(--text-primary); box-sizing: border-box;">
-                  <button type="button" id="btnToggleOverlayPin" class="btn-action-inline" style="padding: 8px 12px; border-radius: 0 var(--radius-sm) var(--radius-sm) 0;">Show</button>
+                  <button type="button" id="btnToggleOverlayPin" class="btn-action-inline" style="padding: 0 12px; border-radius: 0 var(--radius-sm) var(--radius-sm) 0;">Show</button>
                 </div>
               </div>
 
@@ -106,7 +107,7 @@
                   </div>
                   <div class="form-group">
                     <label for="overlayAutoControlPinInput" style="font-size: 0.75rem; color: var(--text-secondary); margin-bottom: 3px; display: block;">Control PIN / Password (Optional)</label>
-                    <input type="password" id="overlayAutoControlPinInput" placeholder="Session PIN or password" autocomplete="off" class="form-input pin-masked" style="width: 100%; padding: 6px 8px; font-size: 0.82rem; background: rgba(0,0,0,0.5); border: 1px solid var(--border-medium); border-radius: var(--radius-sm); color: var(--text-primary); box-sizing: border-box;">
+                    <input type="password" id="overlayAutoControlPinInput" placeholder="Control PIN or password" autocomplete="off" class="form-input pin-masked" style="width: 100%; padding: 6px 8px; font-size: 0.82rem; background: rgba(0,0,0,0.5); border: 1px solid var(--border-medium); border-radius: var(--radius-sm); color: var(--text-primary); box-sizing: border-box;">
                   </div>
                 </div>
               </details>
@@ -123,12 +124,12 @@
                   <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
                 </svg>
                 <div>
-                  <div id="overlayDisconnectReason" style="font-size: 0.88rem; font-weight: 600; color: var(--text-primary); line-height: 1.4;"></div>
+                  <div id="overlayDisconnectReason" aria-live="polite" style="font-size: 0.88rem; font-weight: 600; color: var(--text-primary); line-height: 1.4;"></div>
                   <div id="overlayDisconnectHint" style="font-size: 0.79rem; color: var(--text-secondary); margin-top: 3px; line-height: 1.45;"></div>
                 </div>
               </div>
               <details class="collapsible-section" id="overlayDisconnectDetails" style="background: rgba(0,0,0,0.3); border-color: rgba(255,255,255,0.08);">
-                <summary class="collapsible-summary" style="font-size: 0.76rem; color: var(--text-muted); background: transparent;">▶ Technical Details</summary>
+                <summary class="collapsible-summary" style="font-size: 0.76rem; color: var(--text-muted); background: transparent;">Technical Details</summary>
                 <div class="collapsible-body" style="background: transparent; padding: 8px 10px;">
                   <ul id="overlayDisconnectTechList" style="margin: 0; padding-left: 16px; font-size: 0.76rem; color: var(--text-secondary); line-height: 1.6; list-style: disc;"></ul>
                 </div>
@@ -190,10 +191,11 @@
               <span id="hudBatteryIcon">🔋</span>
               <span id="hudBatteryText">--%</span>
             </div>
-            <button type="button" id="btnHudAudio" class="hud-btn" title="Toggle Audio Playback">
+            <button type="button" id="btnHudAudio" class="hud-btn" title="Mute sound">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
-                <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/>
+                <path id="audioWavesIcon" d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/>
+                <path id="audioMutedIcon" d="M22 9l-6 6M16 9l6 6" style="display: none;"/>
               </svg>
             </button>
             <button type="button" id="btnPushToTalk" class="hud-btn" title="Intercom Chime / Alert Sender">
@@ -221,7 +223,7 @@
               </svg>
             </button>
             <div id="hudControlPill" class="control-active-pill" style="display: none;" title="Active Remote Desktop Control">
-              <span>🎮 Controlling Host</span>
+              <span>🎮 Controlling</span>
               <button type="button" id="btnReleaseControl" class="control-release-btn">Release</button>
             </div>
             <button type="button" id="hudKeyboardPill" class="keyboard-capture-pill" style="display: none;" aria-live="polite"></button>
@@ -281,13 +283,13 @@
         <!-- Active Session Panel (Shown after joining) -->
         <div class="card session-active-panel" id="viewerSessionActivePanel" style="display: none;">
           <div class="session-active-header">
-            <span class="live-pill" id="viewerLivePill">CONNECTED</span>
+            <span class="live-pill" id="viewerLivePill">JOINED</span>
             <span class="detail-val" id="activeViewerRoomVal">Room: --</span>
           </div>
 
           <!-- Virtual Webcam Driver Integration Action -->
           <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;">
-            <button type="button" id="btnSetWebcam" class="btn btn-primary btn-block" style="background: linear-gradient(135deg, #0284c7, #0369a1);" title="Tune the LAN Virtual Camera driver to this room">
+            <button type="button" id="btnSetWebcam" class="btn btn-primary btn-block" style="background: linear-gradient(135deg, #0369a1, #075985); color: #ffffff;" title="Tune the LAN Virtual Camera driver to this room">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 6px; vertical-align: middle;">
                 <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
                 <circle cx="12" cy="13" r="4"></circle>
@@ -310,23 +312,23 @@
                 </svg>
                 Remote Desktop Control
               </span>
-              <span id="viewerControlStatusBadge" class="badge" style="font-size: 0.7rem; padding: 2px 7px; border-radius: var(--radius-pill); background: rgba(255, 255, 255, 0.1); color: var(--text-muted);">Disabled on Host</span>
+              <span id="viewerControlStatusBadge" class="badge" style="font-size: 0.7rem; padding: 2px 7px; border-radius: var(--radius-pill); background: rgba(255, 255, 255, 0.1); color: var(--text-muted);">Off on sender</span>
             </div>
 
             <!-- When not controlling -->
             <div id="viewerControlInactiveState">
               <p id="viewerControlHelpText" style="font-size: 0.74rem; color: var(--text-secondary); margin: 0 0 8px 0; line-height: 1.35;">
-                Control the host PC's mouse and keyboard with the host's 6-digit session PIN or permanent password.
+                Control the mouse and keyboard of the sender's PC with the Control PIN shown on the sender page or the permanent password.
               </p>
               <button type="button" id="btnSidebarRequestControl" class="btn btn-secondary btn-block" style="font-size: 0.82rem; padding: 8px 10px; border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.12); color: var(--accent-cyan); font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 6px;">
-                <span>🎮 Request Control (Enter PIN)</span>
+                <span>🎮 Request Control (Enter Control PIN)</span>
               </button>
             </div>
 
             <!-- When controlling -->
             <div id="viewerControlActiveState" style="display: none;">
               <p style="font-size: 0.75rem; color: var(--accent-emerald); margin: 0 0 8px 0; font-weight: 500;">
-                ✓ Remote Control Active: mouse clicks and keystrokes are forwarded to the host desktop.
+                ✓ Remote Control Active: mouse clicks and keystrokes are forwarded to the sender's PC.
               </p>
               <button type="button" id="btnSidebarReleaseControl" class="btn btn-danger btn-block" style="font-size: 0.82rem; padding: 8px 10px; font-weight: 600;">
                 ⏹ Release Desktop Control
@@ -388,11 +390,11 @@
               <div class="form-group" id="autoControlGroup" style="margin-top: 8px;">
                 <label for="autoControlPinInput">Control PIN / Password (Optional)</label>
                 <div class="input-action-group">
-                  <input type="password" id="autoControlPinInput" placeholder="Session PIN or permanent password" autocomplete="off" class="form-input pin-masked">
+                  <input type="password" id="autoControlPinInput" placeholder="Control PIN or permanent password" autocomplete="off" class="form-input pin-masked">
                   <button type="button" id="btnToggleAutoControlPin" class="btn-action-inline" title="Show or hide password">Show</button>
                 </div>
                 <span class="help-text" style="display: block; font-size: 0.72rem; color: var(--text-muted); margin-top: 4px;">
-                  Pre-enter host control PIN to take control immediately upon joining.
+                  Enter the Control PIN here to take control immediately upon joining.
                 </span>
               </div>
             </div>
@@ -412,7 +414,7 @@
             <div id="pythonLinkCard" class="integration-item" style="display: none;">
               <div class="integration-title">Python OpenCV / YOLO Stream Link</div>
               <div class="share-input-row">
-                <input type="text" id="pythonStreamUrl" readonly class="code-input">
+                <input type="text" id="pythonStreamUrl" aria-label="Python stream link" readonly class="code-input">
                 <button type="button" id="btnCopyPythonUrl" class="btn btn-secondary btn-sm">Copy</button>
               </div>
             </div>
@@ -509,16 +511,16 @@
         <polyline points="6 9 12 15 18 9"/>
       </svg>
     </button>
-    <button type="button" id="btnModShift" class="modifier-key-btn">Shift</button>
-    <button type="button" id="btnModCtrl" class="modifier-key-btn">Ctrl</button>
-    <button type="button" id="btnModAlt" class="modifier-key-btn">Alt</button>
-    <button type="button" id="btnModWin" class="modifier-key-btn" title="Windows Key">Win</button>
+    <button type="button" id="btnModShift" class="modifier-key-btn" aria-pressed="false">Shift</button>
+    <button type="button" id="btnModCtrl" class="modifier-key-btn" aria-pressed="false">Ctrl</button>
+    <button type="button" id="btnModAlt" class="modifier-key-btn" aria-pressed="false">Alt</button>
+    <button type="button" id="btnModWin" class="modifier-key-btn" aria-pressed="false" title="Windows Key">Win</button>
     <button type="button" id="btnToggleSpecialFromBar" class="modifier-key-btn" title="More Keys">• • •</button>
-    <input type="text" id="mobileKeyboardInput" class="mobile-keyboard-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-hidden="true">
+    <input type="text" id="mobileKeyboardInput" class="mobile-keyboard-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Type to remote PC" tabindex="-1">
   </div>
 
   <!-- Bottom Sheet: Interaction Method -->
-  <div id="interactionMethodSheet" class="control-bottom-sheet" aria-label="Interaction Method">
+  <div id="interactionMethodSheet" class="control-bottom-sheet" role="dialog" aria-label="Interaction Method">
     <div class="sheet-header">
       <div class="sheet-title-group">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="sheet-header-icon"><path d="M3 3l7 18 3-7 7-3L3 3z"/></svg>
@@ -562,7 +564,7 @@
   </div>
 
   <!-- Bottom Sheet: Shortcuts -->
-  <div id="shortcutsSheet" class="control-bottom-sheet" aria-label="Shortcuts">
+  <div id="shortcutsSheet" class="control-bottom-sheet" role="dialog" aria-label="Shortcuts">
     <div class="sheet-header">
       <div class="sheet-title-group">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="sheet-header-icon"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
@@ -601,7 +603,7 @@
   </div>
 
   <!-- Bottom Sheet: Special Keys -->
-  <div id="specialKeysSheet" class="control-bottom-sheet" aria-label="Special Keys">
+  <div id="specialKeysSheet" class="control-bottom-sheet" role="dialog" aria-label="Special Keys">
     <div class="sheet-header">
       <div class="sheet-title-group">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="sheet-header-icon"><rect x="2" y="4" width="14" height="16" rx="2"/><polyline points="18 8 22 12 18 16"/></svg>
@@ -647,7 +649,7 @@
   </div>
 
   <!-- Bottom Sheet: Control Settings -->
-  <div id="controlSettingsSheet" class="control-bottom-sheet" aria-label="Control Settings">
+  <div id="controlSettingsSheet" class="control-bottom-sheet" role="dialog" aria-label="Control Settings">
     <div class="sheet-header">
       <div class="sheet-title-group">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="sheet-header-icon"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83"/></svg>
@@ -667,15 +669,15 @@
   </div>
 
   <!-- Remote Desktop Control Request Modal -->
-  <div id="controlModal" class="modal-overlay" style="display: none;">
+  <div id="controlModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="controlModalTitle" style="display: none;">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>Request Remote Desktop Control</h3>
-        <button type="button" id="btnCloseControlModal" class="btn-close-modal">&times;</button>
+        <h3 id="controlModalTitle">Request Remote Desktop Control</h3>
+        <button type="button" id="btnCloseControlModal" class="btn-close-modal" aria-label="Close">&times;</button>
       </div>
       <div class="modal-body">
         <p style="font-size: 0.85rem; opacity: 0.8; margin-bottom: 12px;">
-          Enter the 6-digit Session PIN displayed on the host screen, or the host's permanent control password.
+          Enter the Control PIN shown on the sender page (not the Access PIN), or the permanent control password.
         </p>
         <div class="form-group" style="margin-bottom: 12px;">
           <label for="controlCredentialInput" style="display: block; margin-bottom: 4px; font-size: 0.85rem;">Control PIN or Password</label>
@@ -684,7 +686,7 @@
             <button type="button" id="btnToggleControlCred" class="btn-action-inline" title="Show or hide password">Show</button>
           </div>
         </div>
-        <div id="controlModalStatus" style="font-size: 0.82rem; min-height: 20px;"></div>
+        <div id="controlModalStatus" role="alert" style="font-size: 0.82rem; min-height: 20px;"></div>
       </div>
       <div class="modal-footer">
         <button type="button" id="btnCancelControlModal" class="btn btn-secondary btn-sm">Cancel</button>

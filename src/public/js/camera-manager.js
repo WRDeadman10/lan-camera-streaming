@@ -42,7 +42,7 @@ export class CameraManager {
     withAudio = false
   } = {}) {
     if (!CameraManager.isSecureContext()) {
-      throw new Error('Camera access requires a secure context (HTTPS or localhost).');
+      throw new Error('This browser blocks the camera on an http:// address. Open this page through its https:// link, or on localhost.');
     }
 
     if (!CameraManager.isSupported()) {
@@ -52,8 +52,8 @@ export class CameraManager {
     // Stop existing capture if any
     this.stopCapture();
 
-    if (deviceId) {
-      this.selectedDeviceId = deviceId;
+    if (deviceId !== undefined) {
+      this.selectedDeviceId = deviceId || null; // null means "Default" was chosen, not "keep the last camera"
     }
     if (facingMode) {
       this.facingMode = facingMode;
@@ -293,7 +293,7 @@ export class CameraManager {
     cursor = undefined
   } = {}) {
     if (!CameraManager.isSecureContext()) {
-      throw new Error('Screen capture requires a secure context (HTTPS or localhost).');
+      throw new Error('This browser blocks screen capture on an http:// address. Open this page through its https:// link, or on localhost.');
     }
 
     if (!CameraManager.isScreenCaptureSupported()) {

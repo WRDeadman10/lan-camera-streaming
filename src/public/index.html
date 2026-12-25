@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>LAN Camera Streaming - Choose Role</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <link rel="icon" type="image/png" href="/favicon.png">
@@ -17,9 +17,7 @@
         <img src="/favicon.png" alt="LAN Camera Logo" class="brand-logo">
         <span class="brand-title">LAN Camera <span class="brand-sub">Hub</span> <span class="brand-version" id="appVersionBadge"></span></span>
       </div>
-      <div class="header-status">
-        <span class="hub-pill">P2P WebRTC Ready</span>
-      </div>
+      <div class="header-status"></div>
       <div class="header-nav">
         <span class="header-meta" id="hubProtocolPort">http://localhost</span>
       </div>
@@ -30,12 +28,6 @@
       <!-- Left Column / Primary Action Hero: Choose Your Role & Quick Start -->
       <section class="hub-primary-pane" aria-label="Role Selection">
         <div class="hub-hero-card card">
-          <div class="hub-badge-row">
-            <span class="status-badge status-live">
-              <span class="status-indicator"></span>
-              Local & Remote Ready
-            </span>
-          </div>
           <h1 class="hub-title">Low-Latency Camera Streaming</h1>
           <p class="hub-subtitle">
             Zero cloud video relay. Direct peer-to-peer WebRTC video stream across your local Wi-Fi, Ethernet, or encrypted zrok tunnel.
@@ -82,25 +74,25 @@
             </a>
           </div>
 
-          <!-- Collapsible Transport Modes & Quick Guide -->
+          <!-- Collapsible Quick Guide & Transport Modes -->
           <details class="collapsible-section card-collapsible" id="hubDocsSection" style="margin-top: 14px;">
-            <summary class="collapsible-summary">Transport Protocols & Quick Guide</summary>
+            <summary class="collapsible-summary">How it works</summary>
             <div class="collapsible-body">
-              <div class="transport-modes-grid">
-                <div class="mode-item mode-primary">
-                  <div class="mode-title">Mode A: WebRTC (Direct P2P / ICE)</div>
-                  <div class="mode-desc">Standard zero-latency mode. Video travels directly device-to-device. The server & zrok tunnel carry signaling only.</div>
-                </div>
-                <div class="mode-item mode-secondary">
-                  <div class="mode-title">Mode B: Fallback (Tunnel Relay)</div>
-                  <div class="mode-desc">Binary JPEG frames routed through server when strict corporate firewalls block direct WebRTC UDP.</div>
-                </div>
-              </div>
-
               <div class="guide-steps">
                 <div class="step-row"><span class="step-num">1</span><span>Connect phone & PC to the same Wi-Fi or open the public HTTPS link.</span></div>
                 <div class="step-row"><span class="step-num">2</span><span>Open <strong>Sender</strong> on phone, choose resolution, and click Start.</span></div>
-                <div class="step-row"><span class="step-num">3</span><span>Open <strong>Viewer</strong> on PC (<code id="localViewerInline">http://localhost:7777/viewer</code>) to watch live without consuming tunnel quota.</span></div>
+                <div class="step-row"><span class="step-num">3</span><span>Open <strong>Viewer</strong> on the PC (<code id="localViewerInline">http://localhost:7777/viewer</code>) and enter the Room ID and Access PIN shown on the sender, or open the link shared from the sender page.</span></div>
+              </div>
+
+              <div class="transport-modes-grid">
+                <div class="mode-item mode-primary">
+                  <div class="mode-title">Direct (WebRTC)</div>
+                  <div class="mode-desc">The normal mode: video goes straight from one device to the other.</div>
+                </div>
+                <div class="mode-item mode-secondary">
+                  <div class="mode-title">Fallback (through zrok)</div>
+                  <div class="mode-desc">For networks that block the direct way: video goes through the server and uses zrok quota.</div>
+                </div>
               </div>
             </div>
           </details>
@@ -184,10 +176,18 @@
         if (hubQrInputRow) hubQrInputRow.style.display = 'none';
         if (hubQrDesc) hubQrDesc.textContent = 'Mobile pairing requires a reachable network address:';
         if (hubQrBadge) {
-          hubQrBadge.textContent = 'Offline';
+          hubQrBadge.textContent = 'No network address';
           hubQrBadge.style.background = 'rgba(239, 68, 68, 0.2)';
           hubQrBadge.style.color = '#fca5a5';
         }
+      }
+
+      const sender = new URL(senderUrl);
+      const isCameraBlocked = sender.protocol === 'http:' && sender.hostname !== 'localhost' && sender.hostname !== '127.0.0.1';
+      if (hasReachableEndpoint && isCameraBlocked && hubQrDesc) {
+        // The QR code stays: some users allow this address in the browser's insecure-origin setting.
+        hubQrDesc.textContent = 'Phone browsers only allow the camera on an https:// link. Start the server with start.ps1 / start.sh and open the https link it prints on the phone.';
+        hubQrDesc.style.color = 'var(--accent-amber)';
       }
 
       if (hubProtocolPort) {

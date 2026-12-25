@@ -4,7 +4,7 @@
  * WebRTC answer creation, remote track rendering, and connection statistics.
  */
 
-import { showError, clearError, showInfo, clearInfo, updateStatus, logDiagnostic, parseCandidateSummary, setupDiagnosticsControls, setPathIndicator, describePath, isLocalHostname, fetchLocalServerOrigin, updateVitals, captureFrameSnapshot, copyTextToClipboard, setupCollapsibleDrawer, setupPasswordToggle, StreamRecorder, StreamTransformController, parseUrlStreamParams, buildShareUrl, closeSocketOnPageLeave } from './ui-utils.js';
+import { showError, clearError, showInfo, clearInfo, showToast, openModal, closeModal, updateStatus, logDiagnostic, parseCandidateSummary, setupDiagnosticsControls, setPathIndicator, describePath, isLocalHostname, fetchLocalServerOrigin, updateVitals, captureFrameSnapshot, copyTextToClipboard, setupCollapsibleDrawer, setupPasswordToggle, StreamRecorder, StreamTransformController, parseUrlStreamParams, buildShareUrl, closeSocketOnPageLeave } from './ui-utils.js';
 import { WebRtcPeer } from './webrtc-peer.js';
 import { isLoopbackHostname } from './helper-transport.js';
 import { VcamPump } from './vcam-pump.js';
@@ -24,7 +24,13 @@ let statsInterval = null;
 let cachedIceServers = null;
 let pendingRemoteCandidates = [];
 let lastLoggedPathKind = null;
+let statsStartTimer = null;
 let isViewerSessionActive = false;
+let isSenderStopped = false; // the sender pressed Stop: the leave and the closed connection that follow are not a failure
+let isSenderGone = false; // tunnel frames still on the way must not bring back the picture of a sender that left
+let sendersInRoom = 0;
+let playbackMessage = '';
+let isMutedByAutoplay = false;
 let activeViewerPin = null;
 let zoomController = null;
 let mobileRemoteController = null;
@@ -49,6 +55,7 @@ const btnFullscreen = document.getElementById('btnFullscreen');
 const remoteVideo = document.getElementById('remoteVideo');
 const remoteCanvas = document.getElementById('remoteCanvas');
 const videoOverlay = document.getElementById('videoOverlay');
+const streamVitalsBar = document.getElementById('streamVitalsBar');
 const videoWrapper = document.getElementById('videoWrapper');
 const appWorkspace = document.getElementById('appWorkspace');
 const joinCard = document.getElementById('joinCard');
@@ -94,6 +101,14 @@ const autoControlPinInput = document.getElementById('autoControlPinInput');
 const btnToggleAutoControlPin = document.getElementById('btnToggleAutoControlPin');
 const btnToggleControlCred = document.getElementById('btnToggleControlCred');
 
+const ControlOffText = 'The sender has not turned on remote control. Ask them to enable Remote Desktop Control on the sender page.';
+const ControlEndMessageMs = 6000;
+const ControlEndReasons = {
+  revoked_by_host: 'The sender ended your remote control.',
+  control_disabled: 'The sender turned off remote control.',
+  sender_disconnected: 'Remote control ended because the sender disconnected.'
+};
+
 let isControlActive = false;
 let controllerToken = null; // proves to the server that this page held the control lease (reconnect grace period)
 let resumableControllerToken = null; // kept while the connection is down, used once after rejoining
@@ -121,6 +136,13 @@ function getSessionLastPin() {
   } catch (err) {
     return '';
   }
+}
+
+function forgetSessionPin() {
+  rememberedPin = '';
+  try {
+    sessionStorage.removeItem('lancam_last_pin');
+  } catch (err) {}
 }
 
 function setSessionLastRoom(roomId, pin) {
@@ -188,7 +210,33 @@ function clearViewerError() {
   }
 }
 
-function showOverlay(title, subtitle, showReconnect = false) {
+/** Everything that only makes sense while a picture is visible: HUD buttons, vitals and zoom buttons. */
+function setStreamToolsVisible(isVisible) {
+  const display = isVisible ? 'flex' : 'none';
+  const tools = [document.querySelector('.viewport-pane > .video-hud'), streamVitalsBar, document.getElementById('floatingZoomControls')];
+  for (const element of tools) {
+    if (element) {
+      element.style.display = display;
+    }
+  }
+}
+
+function setSidebarVisible(isVisible) {
+  const viewerSidebarPane = document.getElementById('viewerSidebarPane');
+  if (viewerSidebarPane) {
+    viewerSidebarPane.style.display = isVisible ? 'flex' : 'none';
+  }
+}
+
+function setReconnectBusy(isBusy) {
+  if (btnOverlayReconnect) {
+    btnOverlayReconnect.disabled = isBusy;
+    btnOverlayReconnect.textContent = isBusy ? 'Connecting...' : 'Reconnect Stream';
+  }
+}
+
+/** @param {'join'|'disconnect'|'waiting'} content What is offered below the title */
+function openOverlay(title, subtitle, content) {
   if (!videoOverlay) {
     return;
   }
@@ -198,48 +246,39 @@ function showOverlay(title, subtitle, showReconnect = false) {
   if (overlaySubtitle) {
     overlaySubtitle.textContent = subtitle;
   }
+  setReconnectBusy(false);
   if (btnOverlayReconnect) {
-    btnOverlayReconnect.style.display = showReconnect ? 'inline-flex' : 'none';
+    btnOverlayReconnect.style.display = content === 'disconnect' ? 'inline-flex' : 'none';
   }
   const overlayJoinForm = document.getElementById('overlayJoinForm');
   if (overlayJoinForm) {
-    overlayJoinForm.style.display = showReconnect ? 'none' : 'block';
+    overlayJoinForm.style.display = content === 'join' ? 'block' : 'none';
   }
   const disconnectPanel = document.getElementById('overlayDisconnectPanel');
   if (disconnectPanel) {
-    disconnectPanel.style.display = 'none';
+    disconnectPanel.style.display = content === 'disconnect' ? 'block' : 'none';
   }
-  const videoHud = document.querySelector('.viewport-pane > .video-hud');
-  if (videoHud) {
-    videoHud.style.display = 'none';
-  }
-  if (streamVitalsBar) {
-    streamVitalsBar.style.display = 'none';
-  }
-  const viewerSidebarPane = document.getElementById('viewerSidebarPane');
-  if (viewerSidebarPane && !isWebRtcConnected() && !isTunnelActive()) {
-    viewerSidebarPane.style.display = 'none';
-  }
+  setStreamToolsVisible(false);
+  // During a session the sidebar holds the Leave button, so it stays whatever happens to the picture.
+  setSidebarVisible(isViewerSessionActive);
   videoOverlay.style.display = 'flex';
+  videoOverlay.scrollTop = 0;
+}
+
+function showOverlay(title, subtitle) {
+  openOverlay(title, subtitle, 'join');
+}
+
+function showWaitingOverlay(isSenderPresent) {
+  if (isSenderPresent) {
+    openOverlay('Connecting to the sender...', `You are in room "${currentRoomId}".`, 'waiting');
+  } else {
+    openOverlay('Waiting for the sender', `You are in room "${currentRoomId}". The picture appears by itself when the sender starts.`, 'waiting');
+  }
 }
 
 function showDisconnectOverlay(title, disconnectInfo) {
-  if (!videoOverlay) {
-    return;
-  }
-  if (overlayTitle) {
-    overlayTitle.textContent = title;
-  }
-  if (overlaySubtitle) {
-    overlaySubtitle.textContent = '';
-  }
-  if (btnOverlayReconnect) {
-    btnOverlayReconnect.style.display = 'inline-flex';
-  }
-  const overlayJoinForm = document.getElementById('overlayJoinForm');
-  if (overlayJoinForm) {
-    overlayJoinForm.style.display = 'none';
-  }
+  clearViewerError();
   const disconnectPanel = document.getElementById('overlayDisconnectPanel');
   const disconnectIcon = document.getElementById('overlayDisconnectIcon');
   const disconnectReason = document.getElementById('overlayDisconnectReason');
@@ -271,20 +310,8 @@ function showDisconnectOverlay(title, disconnectInfo) {
     if (detailsEl) {
       detailsEl.removeAttribute('open');
     }
-    disconnectPanel.style.display = 'block';
   }
-  const videoHud = document.querySelector('.viewport-pane > .video-hud');
-  if (videoHud) {
-    videoHud.style.display = 'none';
-  }
-  if (streamVitalsBar) {
-    streamVitalsBar.style.display = 'none';
-  }
-  const viewerSidebarPane = document.getElementById('viewerSidebarPane');
-  if (viewerSidebarPane && !isWebRtcConnected() && !isTunnelActive()) {
-    viewerSidebarPane.style.display = 'none';
-  }
-  videoOverlay.style.display = 'flex';
+  openOverlay(title, '', 'disconnect');
 }
 
 function isWebRtcConnected() {
@@ -299,20 +326,55 @@ function hideOverlay() {
   if (videoOverlay) {
     videoOverlay.style.display = 'none';
   }
+  setReconnectBusy(false);
   if (btnOverlayReconnect) {
     btnOverlayReconnect.style.display = 'none';
   }
-  const videoHud = document.querySelector('.viewport-pane > .video-hud');
-  if (videoHud) {
-    videoHud.style.display = 'flex';
+  setStreamToolsVisible(true);
+  setSidebarVisible(true);
+}
+
+function showPlaybackMessage(message) {
+  playbackMessage = message;
+  showInfo(message);
+}
+
+function clearPlaybackMessage() {
+  const infoAlert = document.getElementById('infoAlert');
+  if (playbackMessage && infoAlert && infoAlert.textContent === playbackMessage) {
+    clearInfo();
   }
-  if (streamVitalsBar) {
-    streamVitalsBar.style.display = 'flex';
-  }
-  const viewerSidebarPane = document.getElementById('viewerSidebarPane');
-  if (viewerSidebarPane) {
-    viewerSidebarPane.style.display = 'flex';
-  }
+  playbackMessage = '';
+}
+
+/**
+ * Play the received stream. A page opened from a link may not play sound before the first click, so it starts muted then.
+ * @returns {Promise<boolean>} true when the picture is running
+ */
+function startPlayback() {
+  const onPlaying = () => {
+    if (isMutedByAutoplay && remoteVideo.srcObject && remoteVideo.srcObject.getAudioTracks().length > 0) {
+      showPlaybackMessage('Sound is off. Press the speaker button to turn it on.');
+    }
+    return true;
+  };
+  return remoteVideo.play().then(onPlaying, (err) => {
+    if (err.name !== 'NotAllowedError') {
+      return false; // interrupted by a newer stream, or the stream was removed
+    }
+    if (!remoteVideo.muted) {
+      logDiagnostic('[MEDIA] The browser blocked sound before the first click; playing muted.', 'WARN');
+      remoteVideo.muted = true;
+      isMutedByAutoplay = true;
+    }
+    // Several calls overlap while a connection starts, and only the last play() may survive: each one reports for itself.
+    return remoteVideo.play().then(onPlaying, (mutedErr) => {
+      if (mutedErr.name === 'NotAllowedError') {
+        showPlaybackMessage('Click on the picture to start playback.');
+      }
+      return false;
+    });
+  });
 }
 
 const canvasContext = remoteCanvas ? remoteCanvas.getContext('2d') : null;
@@ -486,42 +548,77 @@ async function fetchIceServers() {
   return undefined;
 }
 
+function isTerminalJoinRefusal(code) {
+  return code === 'INVALID_PIN' || code === 'MODE_MISMATCH';
+}
+
+/** Explain a refused join next to the form and put the user where the wrong value can be changed. */
+function showJoinRefusal(code, message) {
+  if (code === 'INVALID_PIN') {
+    showViewerError(message);
+    const overlayPin = document.getElementById('overlayAccessPin');
+    const isOverlayFormVisible = videoOverlay && videoOverlay.style.display !== 'none';
+    const pinField = isOverlayFormVisible && overlayPin ? overlayPin : accessPinInput;
+    if (pinField) {
+      pinField.focus();
+      pinField.select(); // focus() on the already focused field fires no event
+    }
+  } else if (code === 'MODE_MISMATCH') {
+    const advancedSection = document.getElementById('overlayAdvancedSection');
+    if (advancedSection) {
+      advancedSection.open = true;
+    }
+    showViewerError('This room uses the other Transport Mode. Change it under Advanced Settings and join again.');
+  } else {
+    showViewerError(message);
+  }
+}
+
+/** The server will never accept this seat again with the current PIN or mode: end the session and ask for new values. */
+function returnToJoinForm(code) {
+  if (code === 'INVALID_PIN') {
+    forgetSessionPin();
+  }
+  leaveRoom();
+  if (code === 'INVALID_PIN') {
+    if (accessPinInput) {
+      accessPinInput.value = '';
+    }
+    copyJoinFieldsToOverlay();
+  }
+  showJoinRefusal(code, 'The access PIN has changed. Enter the new PIN and join again.');
+}
+
+/** Overlay, media and badge after a successful join or rejoin. */
+function showJoinedState(hasPeer) {
+  isSenderStopped = false;
+  isSenderGone = !hasPeer;
+  if (currentMediaMode === 'tunnel-relay') {
+    resetTunnelState();
+  }
+  if (isWebRtcConnected()) {
+    hideOverlay(); // the direct picture does not depend on the server and survived
+    startStatsPolling();
+  } else {
+    if (!hasPeer) {
+      clearSenderMedia();
+    }
+    showWaitingOverlay(hasPeer);
+  }
+  if (hasPeer) {
+    updateStatus(currentMediaMode === 'tunnel-relay' ? 'waiting' : 'connecting', 'Connecting to sender...');
+    logDiagnostic(currentMediaMode === 'tunnel-relay' ? 'Sender is present in room, waiting for binary tunnel video frames.' : 'Sender is present in room, waiting for WebRTC offer.');
+  } else {
+    updateStatus('waiting', currentMediaMode === 'tunnel-relay' ? 'Waiting for Sender (Tunnel Mode)...' : 'Waiting for Sender...');
+    logDiagnostic('Room joined. Waiting for sender to connect.');
+  }
+}
+
 async function joinRoom() {
-  clearError();
   clearInfo();
 
-  let pin = accessPinInput ? accessPinInput.value.trim() : '';
-  let roomId = roomIdInput ? roomIdInput.value.trim() : '';
-
-  if (!roomId && rememberedRoomId) {
-    roomId = rememberedRoomId;
-    if (roomIdInput) {
-      roomIdInput.value = rememberedRoomId;
-    }
-  } else if (!roomId) {
-    const sessionRoom = getSessionLastRoom();
-    if (sessionRoom) {
-      roomId = sessionRoom;
-      rememberedRoomId = sessionRoom;
-      if (roomIdInput) {
-        roomIdInput.value = sessionRoom;
-      }
-    }
-  }
-
-  if (!pin && rememberedPin) {
-    pin = rememberedPin;
-    if (accessPinInput) {
-      accessPinInput.value = rememberedPin;
-    }
-  } else if (!pin) {
-    const sessionPin = getSessionLastPin() || '123456';
-    pin = sessionPin;
-    rememberedPin = sessionPin;
-    if (accessPinInput) {
-      accessPinInput.value = sessionPin;
-    }
-  }
+  const pin = accessPinInput ? accessPinInput.value.trim() : '';
+  const roomId = roomIdInput ? roomIdInput.value.trim() : '';
 
   clearViewerError();
   if (!pin) {
@@ -539,6 +636,7 @@ async function joinRoom() {
     overlayJoinBtn.disabled = true;
     overlayJoinBtn.textContent = '⏳ Connecting...';
   }
+  setReconnectBusy(true);
   currentMediaMode = mediaModeSelect ? mediaModeSelect.value : 'webrtc';
   updateStatus('connecting', 'Connecting to server...');
   logDiagnostic(`Connecting to signaling server for room "${roomId}" [mode: ${currentMediaMode}]...`);
@@ -556,13 +654,15 @@ async function joinRoom() {
   // Without a deadline a connection that dropped at this moment left the button on "Connecting..." for good.
   socket.timeout(JoinTimeoutMs).emit('room:join', { roomId, role: 'viewer', pin, mediaMode: currentMediaMode, displayName: getChatManager().username }, async (timeoutError, response) => {
     if (timeoutError || !response || !response.success) {
+      const code = !timeoutError && response ? response.code : null;
       const errMsg = !timeoutError && response ? response.error : 'The server did not answer. Check the connection and try again.';
-      showViewerError(errMsg);
       logDiagnostic(`Join failed: ${errMsg}`);
       btnJoin.disabled = false;
-      if (overlayJoinBtn) {
-        overlayJoinBtn.disabled = false;
-        overlayJoinBtn.textContent = '▶ Join Stream';
+      setReconnectBusy(false);
+      if (isViewerSessionActive && isTerminalJoinRefusal(code) && !isWebRtcConnected()) {
+        returnToJoinForm(code);
+      } else {
+        showJoinRefusal(code, code === 'INVALID_PIN' ? 'Wrong access PIN. Enter the PIN shown on the sender page.' : errMsg);
       }
       updateStatus('disconnected', 'Join Failed');
       return;
@@ -596,10 +696,6 @@ async function joinRoom() {
     if (appWorkspace) {
       appWorkspace.classList.add('streaming-active');
     }
-    const viewerSidebar = document.getElementById('viewerSidebarPane');
-    if (viewerSidebar) {
-      viewerSidebar.style.display = 'flex';
-    }
     if (joinCard) {
       joinCard.style.display = 'none';
     }
@@ -610,8 +706,9 @@ async function joinRoom() {
       activeViewerRoomVal.textContent = `Room: ${roomId}`;
     }
 
-    hideOverlay();
-    updateVitals({ path: currentMediaMode === 'tunnel-relay' ? 'tunnel-relay' : '--' });
+    updateVitals({ fps: null, resolution: null, path: currentMediaMode === 'tunnel-relay' ? 'tunnel-relay' : null, rtt: null });
+    showJoinedState(Boolean(response.hasPeer));
+    updateAudioButton();
 
     // Switch visible video/canvas element according to mode
     if (currentMediaMode === 'tunnel-relay') {
@@ -632,23 +729,6 @@ async function joinRoom() {
       pythonLinkCard.style.display = 'block';
     }
 
-    if (currentMediaMode === 'tunnel-relay') {
-      if (response.hasPeer) {
-        updateStatus('waiting', 'Sender present. Awaiting tunnel frames...');
-        logDiagnostic('Sender is present in room, waiting for binary tunnel video frames.');
-      } else {
-        updateStatus('waiting', 'Waiting for Sender (Tunnel Mode)...');
-        logDiagnostic('Room joined. Waiting for sender to connect.');
-      }
-    } else {
-      if (response.hasPeer) {
-        updateStatus('connecting', 'Sender present. Awaiting offer...');
-        logDiagnostic('Sender is present in room, waiting for WebRTC offer.');
-      } else {
-        updateStatus('waiting', 'Waiting for Sender...');
-        logDiagnostic('Room joined. Waiting for sender to connect.');
-      }
-    }
   });
 }
 
@@ -677,6 +757,23 @@ function rejoinRoomAsViewer() {
     }
     if (timeoutError || !response || !response.success) {
       const errMsg = !timeoutError && response ? response.error : 'no answer from the server';
+      const code = !timeoutError && response ? response.code : null;
+      if (isTerminalJoinRefusal(code)) {
+        // Asking again can never work, and wrong PINs count towards the lockout of everyone behind this address.
+        logDiagnostic(`[AutoReconnect] Rejoin refused: ${errMsg}.`, 'WARN');
+        if (isWebRtcConnected()) {
+          updateStatus('live', 'Live Feed');
+          startStatsPolling();
+          resumableControllerToken = null;
+          exitAutoFullscreen(); // the message below is outside the picture
+          showViewerError(code === 'INVALID_PIN'
+            ? 'The access PIN has changed. The picture still works; to use the room again, leave and join with the new PIN.'
+            : 'This room now uses the other Transport Mode. Leave, change it under Advanced Settings and join again.');
+        } else {
+          returnToJoinForm(code);
+        }
+        return;
+      }
       logDiagnostic(`[AutoReconnect] Rejoin failed: ${errMsg}. Retrying in 3 seconds...`, 'WARN');
       updateStatus('connecting', `Reconnecting (${errMsg})...`);
       cancelViewerRejoin();
@@ -686,42 +783,85 @@ function rejoinRoomAsViewer() {
     logDiagnostic(`[AutoReconnect] Viewer rejoined room "${roomId}" successfully.`, 'INFO');
     getChatManager().setSocket(socket);
     getChatManager().setRoom(roomId, 'viewer');
+    clearViewerError();
     sendQualityPriority();
     isHostControlEnabled = Boolean(response.controlState && response.controlState.enabled);
     updateControlUIState();
     resumeControlLease();
-    if (response.hasPeer) {
-      updateStatus('connecting', 'Sender present. Awaiting offer...');
-    } else {
-      updateStatus('waiting', 'Waiting for Sender...');
-    }
+    showJoinedState(Boolean(response.hasPeer));
   });
+}
+
+/** Drop everything that belonged to a sender that is no longer in the room. */
+function clearSenderMedia() {
+  connectedSenderId = null;
+  setPathIndicator(null);
+  lastLoggedPathKind = null;
+  pendingRemoteCandidates = [];
+  stopStatsPolling();
+  if (streamRecorder && streamRecorder.isRecording) {
+    streamRecorder.stop(); // the canvas of the fallback mode never ends by itself and would be recorded for ever
+  }
+  if (webrtcPeer) {
+    webrtcPeer.close();
+    webrtcPeer = null;
+  }
+  if (remoteVideo.srcObject) {
+    remoteVideo.srcObject = null;
+  }
+  clearPlaybackMessage();
+  updateAudioButton();
+  resetTunnelState();
+  const vitalBatteryItem = document.getElementById('vitalBatteryItem');
+  const hudBatteryPill = document.getElementById('hudBatteryPill');
+  if (vitalBatteryItem) {
+    vitalBatteryItem.style.display = 'none';
+  }
+  if (hudBatteryPill) {
+    hudBatteryPill.style.display = 'none';
+  }
+  updateVitals({ fps: null, resolution: null, path: null, rtt: null });
+}
+
+/** Back to "no frame yet", so the first frame of the next tunnel stream removes the overlay again. */
+function resetTunnelState() {
+  tunnelStartTime = 0;
+  tunnelFramesReceived = 0;
+  tunnelFramesDropped = 0;
+  tunnelBytesReceived = 0;
+  tunnelNextFrameBlob = null;
+  tunnelIsRendering = false;
+  if (remoteCanvas && canvasContext) {
+    canvasContext.clearRect(0, 0, remoteCanvas.width, remoteCanvas.height);
+  }
 }
 
 function setupSocketListeners() {
   socket.on('room:participants', (payload) => {
+    if (!isViewerSessionActive) {
+      return; // sent before the server handled the leave
+    }
+    sendersInRoom = payload && Array.isArray(payload.senders) ? payload.senders.length : 0;
     const rosterCard = document.getElementById('rosterCard');
     const rosterList = document.getElementById('rosterList');
     const rosterCount = document.getElementById('rosterCount');
     const viewerCount = renderRoster(rosterList, payload, socket.id, 'viewer');
     if (rosterCount) {
-      rosterCount.textContent = String(viewerCount);
+      rosterCount.textContent = String(sendersInRoom + viewerCount);
     }
     if (rosterCard) {
       rosterCard.style.display = 'block';
     }
-    const viewerSidebarPane = document.getElementById('viewerSidebarPane');
-    if (viewerSidebarPane) {
-      viewerSidebarPane.style.display = '';
-    }
+    setSidebarVisible(true);
   });
 
   socket.on('peer:joined', (data) => {
     logDiagnostic(`Sender joined (${data.peerId}) [mode: ${data.mediaMode || currentMediaMode}].`);
-    if (currentMediaMode === 'tunnel-relay') {
-      updateStatus('waiting', 'Sender connected. Awaiting tunnel frames...');
-    } else {
-      updateStatus('connecting', 'Sender connected. Waiting for WebRTC offer...');
+    isSenderStopped = false;
+    isSenderGone = false;
+    if (!isWebRtcConnected() && !isTunnelActive()) { // else another studio camera joined next to the one on screen
+      updateStatus(currentMediaMode === 'tunnel-relay' ? 'waiting' : 'connecting', 'Connecting to sender...');
+      showWaitingOverlay(true);
     }
   });
 
@@ -774,7 +914,7 @@ function setupSocketListeners() {
     isHostControlEnabled = Boolean(data && data.enabled);
     if (!isHostControlEnabled && isControlActive) {
       releaseControlLocally();
-      showInfo('Host disabled remote desktop control.');
+      showControlEnded(ControlEndReasons.control_disabled);
     }
     updateControlUIState();
   });
@@ -782,7 +922,7 @@ function setupSocketListeners() {
   socket.on('control:revoked', (data) => {
     if (isControlActive) {
       releaseControlLocally();
-      showViewerError(data && data.reason ? data.reason : 'Remote desktop control revoked by host.');
+      showControlEnded((data && ControlEndReasons[data.reason]) || 'Remote control was ended by the sender.');
       logDiagnostic(`[CONTROL] Control lease revoked: ${data && data.reason ? data.reason : 'Revoked by host'}`, 'WARN');
     }
   });
@@ -794,7 +934,7 @@ function setupSocketListeners() {
 
   // Experimental zrok-tunneled binary video frame reception
   socket.on('tunnel:frame', (buffer) => {
-    if (currentMediaMode !== 'tunnel-relay') {
+    if (currentMediaMode !== 'tunnel-relay' || !isViewerSessionActive || isSenderGone) {
       return;
     }
 
@@ -802,6 +942,7 @@ function setupSocketListeners() {
       tunnelStartTime = Date.now();
       updateStatus('live', 'Live (zrok Tunnel Relay)');
       hideOverlay();
+      startTunnelViewerStats();
     }
 
     tunnelFramesReceived += 1;
@@ -856,14 +997,15 @@ function createViewerPeer(iceServers, senderId) {
       if (isWebRtcConnected()) {
         hideOverlay();
       }
-      remoteVideo.play().then(() => {
+      updateAudioButton();
+      startPlayback().then((isPlaying) => {
+        if (!isPlaying) {
+          return;
+        }
         if (isWebRtcConnected()) {
           updateStatus('live', 'Live Feed');
         }
         logDiagnostic('[MEDIA] Playback started successfully.', 'INFO');
-      }).catch((err) => {
-        logDiagnostic(`[MEDIA] Auto-play blocked: ${err.message}. Click to play.`, 'WARN');
-        showInfo('Click on the video player to start playback.');
       });
     },
     onConnectionStateChange: (state) => {
@@ -872,9 +1014,14 @@ function createViewerPeer(iceServers, senderId) {
         hideOverlay();
         updateStatus('live', 'Live Feed');
         startStatsPolling();
-        if (remoteVideo) {
-          remoteVideo.play().catch(() => {});
-        }
+        startPlayback();
+      } else if ((state === 'disconnected' || state === 'failed') && isSenderStopped) {
+        logDiagnostic('[P2P] The sender stopped the stream; the closed connection is expected.', 'INFO');
+      } else if ((state === 'disconnected' || state === 'failed') && isSenderGone) {
+        // The sender left the room while only the direct connection was still up.
+        clearSenderMedia();
+        updateStatus('waiting', 'Waiting for Sender...');
+        showWaitingOverlay(false);
       } else if (state === 'disconnected') {
         updateStatus('disconnected', 'Connection Interrupted');
         stopStatsPolling();
@@ -894,7 +1041,7 @@ function createViewerPeer(iceServers, senderId) {
         showDisconnectOverlay('Connection Failed', {
           severity: 'error',
           reason: 'Could not establish a direct video path to the sender.',
-          hint: 'The sender and this device cannot reach each other. Ensure both are on the same Wi-Fi, or configure a TURN relay server in .env.',
+          hint: 'This device and the sender cannot reach each other directly. Connect both to the same Wi-Fi, or set Advanced Settings > Transport Mode to Fallback on both.',
           techPoints: [
             'WebRTC peer connection state: failed',
             'ICE negotiation exhausted all candidate pairs without finding a working path',
@@ -902,7 +1049,7 @@ function createViewerPeer(iceServers, senderId) {
             'Cause 2: Windows Firewall on the sender PC blocks inbound UDP (Wi-Fi profile set to Public)',
             'Cause 3: A VPN or virtual adapter on the sender hides its real LAN IP address',
             'Cause 4: Sender and viewer are on different networks with no TURN relay (add TURN_SERVERS to .env)',
-            'Last resort: switch Media Transport Mode to Fallback (zrok) on both sides'
+            'Last resort: switch Transport Mode to Fallback (zrok) on both sides'
           ]
         });
         stopStatsPolling();
@@ -919,7 +1066,7 @@ function createViewerPeer(iceServers, senderId) {
         logDiagnostic('2. Windows Firewall blocks inbound UDP for this browser (Wi-Fi profile set to Public).', 'WARN');
         logDiagnostic('3. A VPN or virtual adapter on this PC hides the real LAN route.', 'WARN');
         logDiagnostic('4. Sender and viewer are on different networks and no TURN relay is configured (set TURN_SERVERS in .env). Screen sharing also hides the sender LAN IP behind an mDNS name that other devices may not resolve.', 'WARN');
-        logDiagnostic('LAST RESORT: switch Media Transport Mode to "Fallback - Video through zrok" (Mode B) on both sender and viewer. It works anywhere but consumes zrok quota.', 'INFO');
+        logDiagnostic('LAST RESORT: switch Transport Mode to "Fallback - Video through zrok" (Mode B) on both sender and viewer. It works anywhere but consumes zrok quota.', 'INFO');
       }
     },
     onControlInput: handleHostControlMessage,
@@ -958,6 +1105,8 @@ function createViewerPeer(iceServers, senderId) {
       return; // left while the configuration was loading
     }
     connectedSenderId = data.senderId || null;
+    isSenderStopped = false;
+    isSenderGone = false;
     const peer = createViewerPeer(iceServers, connectedSenderId);
 
     try {
@@ -994,25 +1143,28 @@ function createViewerPeer(iceServers, senderId) {
   socket.on('stream:state', (data) => {
     logDiagnostic(`[ROOM] Stream state update: ${data.state}`, 'INFO');
     if (data.state === 'stopped') {
+      isSenderStopped = true;
       updateStatus('stopped', 'Stream Stopped by Sender');
       showDisconnectOverlay('Stream Stopped', {
         severity: 'warn',
         reason: 'The sender stopped the stream on purpose.',
-        hint: 'They clicked the Stop Streaming button. Wait for them to start again, or click Reconnect to re-join the room.',
+        hint: 'The picture comes back by itself when they start again.',
         techPoints: [
           'Event: stream:state = stopped — sender emitted an explicit stop signal',
-          'The sender is still in the room and can restart without re-entering credentials',
+          'The sender left the room and joins it again with the next start',
           'Use Reconnect Stream to re-join and wait for the next broadcast'
         ]
       });
     } else if (data.state === 'source-changed' || data.state === 'live') {
-      // Signaling-only event: in WebRTC mode it must not claim "live" before the media connection is up.
-      if (currentMediaMode === 'tunnel-relay' || isWebRtcConnected()) {
+      isSenderStopped = false;
+      // Signaling-only event: it must not claim "live" before the media connection is up or a tunnel frame arrived.
+      if (isTunnelActive()) {
         updateStatus('live', 'Live Feed');
         hideOverlay();
-        if (remoteVideo) {
-          remoteVideo.play().catch(() => {});
-        }
+      } else if (isWebRtcConnected()) {
+        updateStatus('live', 'Live Feed');
+        hideOverlay();
+        startPlayback();
       }
     }
   });
@@ -1052,26 +1204,27 @@ function createViewerPeer(iceServers, senderId) {
   socket.on('peer:left', (data) => {
     if (connectedSenderId && data && data.peerId && data.peerId !== connectedSenderId) {
       logDiagnostic('[ROOM] Another studio camera left the room; the current picture is not affected.', 'INFO');
+      if (isSenderStopped && isWebRtcConnected()) {
+        updateStatus('live', 'Live Feed'); // it was that camera that stopped, so take its message off the picture
+        hideOverlay();
+      }
+      isSenderStopped = false;
       return;
     }
-    connectedSenderId = null;
     logDiagnostic('[ROOM] Sender left the room.', 'INFO');
-    updateStatus('waiting', 'Sender Left. Waiting...');
-    setPathIndicator(null);
-    lastLoggedPathKind = null;
-    pendingRemoteCandidates = [];
-    if (remoteVideo.srcObject) {
-      remoteVideo.srcObject = null;
-    }
-    const vitalBatteryItem = document.getElementById('vitalBatteryItem');
-    const hudBatteryPill = document.getElementById('hudBatteryPill');
-    if (vitalBatteryItem) vitalBatteryItem.style.display = 'none';
-    if (hudBatteryPill) hudBatteryPill.style.display = 'none';
+    isSenderGone = sendersInRoom === 0;
     if (isControlActive) {
-      releaseControlLocally();
+      releaseControlLocally(); // first: the direct connection may still be up and lift the held keys
+      showControlEnded(ControlEndReasons.sender_disconnected);
     }
+    clearSenderMedia();
+    closeControlModal();
     isHostControlEnabled = false;
     updateControlUIState();
+    if (isSenderStopped) {
+      return; // "Stream Stopped" is on screen and explains more than "disconnected"
+    }
+    updateStatus('waiting', 'Sender Left. Waiting...');
     showDisconnectOverlay('Sender Disconnected', {
       severity: 'warn',
       reason: 'The sender left or lost connection to the server.',
@@ -1083,11 +1236,6 @@ function createViewerPeer(iceServers, senderId) {
         'Sender has auto-rejoin; if streaming is still active on their side they should reconnect automatically'
       ]
     });
-    stopStatsPolling();
-    if (webrtcPeer) {
-      webrtcPeer.close();
-      webrtcPeer = null;
-    }
   });
 
   socket.on('room:error', (data) => {
@@ -1097,6 +1245,9 @@ function createViewerPeer(iceServers, senderId) {
 
   socket.on('connect', () => {
     logDiagnostic(`[SOCKET] Connected to signaling server (ID: ${socket.id})`, 'INFO');
+    if (!isViewerSessionActive && !btnJoin.disabled) {
+      updateStatus('disconnected', 'Disconnected');
+    }
     rejoinRoomAsViewer();
   });
 
@@ -1105,7 +1256,8 @@ function createViewerPeer(iceServers, senderId) {
     stopStatsPolling();
     if (isControlActive) {
       const heldToken = controllerToken;
-      releaseControlLocally();
+      // The lease is resumed after a short network drop, but fullscreen could not be entered again without a click.
+      releaseControlLocally({ keepFullscreen: true });
       resumableControllerToken = heldToken;
     }
     if (isViewerSessionActive) {
@@ -1120,37 +1272,43 @@ function createViewerPeer(iceServers, senderId) {
   });
 }
 
+async function pollStats() {
+  const peer = webrtcPeer;
+  if (!peer) {
+    return;
+  }
+  const stats = await peer.getStatsReport();
+  if (!stats || webrtcPeer !== peer || !statsInterval) {
+    return; // the sender left or the connection was replaced meanwhile
+  }
+  if (stats.rtt) {
+    const pairInfo = `${stats.localCandidateType || '?'} (${stats.localAddress || '?'}) <-> ${stats.remoteCandidateType || '?'} (${stats.remoteAddress || '?'})`;
+    const fps = stats.framesPerSecond !== null && stats.framesPerSecond !== undefined ? `${stats.framesPerSecond} FPS` : 'active';
+    const res = stats.frameWidth ? ` (${stats.frameWidth}x${stats.frameHeight})` : '';
+    logDiagnostic(`[STATS] Pair: ${pairInfo} | RTT: ${stats.rtt} | Inbound: ${fps}${res}`, 'INFO');
+  }
+  if (stats.pathKind) {
+    setPathIndicator(stats.pathKind);
+    if (stats.pathKind !== lastLoggedPathKind) {
+      lastLoggedPathKind = stats.pathKind;
+      const description = describePath(stats.pathKind);
+      logDiagnostic(`[PATH] ${description ? description.text : stats.pathKind}`, stats.pathKind === 'lan' ? 'INFO' : 'WARN');
+    }
+  }
+  const fpsVal = (stats.framesPerSecond !== null && stats.framesPerSecond !== undefined) ? Math.round(stats.framesPerSecond) : null;
+  const resVal = (stats.frameWidth && stats.frameHeight) ? `${stats.frameWidth} × ${stats.frameHeight}` : (remoteVideo && remoteVideo.videoWidth ? `${remoteVideo.videoWidth} × ${remoteVideo.videoHeight}` : null);
+  updateVitals({
+    fps: fpsVal,
+    resolution: resVal,
+    path: stats.pathKind,
+    rtt: stats.rtt
+  });
+}
+
 function startStatsPolling() {
   stopStatsPolling();
-  statsInterval = setInterval(async () => {
-    if (webrtcPeer) {
-      const stats = await webrtcPeer.getStatsReport();
-      if (stats && stats.rtt) {
-        const pairInfo = `${stats.localCandidateType || '?'} (${stats.localAddress || '?'}) <-> ${stats.remoteCandidateType || '?'} (${stats.remoteAddress || '?'})`;
-        const fps = stats.framesPerSecond !== null && stats.framesPerSecond !== undefined ? `${stats.framesPerSecond} FPS` : 'active';
-        const res = stats.frameWidth ? ` (${stats.frameWidth}x${stats.frameHeight})` : '';
-        logDiagnostic(`[STATS] Pair: ${pairInfo} | RTT: ${stats.rtt} | Inbound: ${fps}${res}`, 'INFO');
-      }
-      if (stats && stats.pathKind) {
-        setPathIndicator(stats.pathKind);
-        if (stats.pathKind !== lastLoggedPathKind) {
-          lastLoggedPathKind = stats.pathKind;
-          const description = describePath(stats.pathKind);
-          logDiagnostic(`[PATH] ${description ? description.text : stats.pathKind}`, stats.pathKind === 'lan' ? 'INFO' : 'WARN');
-        }
-      }
-      if (stats) {
-        const fpsVal = (stats.framesPerSecond !== null && stats.framesPerSecond !== undefined) ? Math.round(stats.framesPerSecond) : null;
-        const resVal = (stats.frameWidth && stats.frameHeight) ? `${stats.frameWidth} × ${stats.frameHeight}` : (remoteVideo && remoteVideo.videoWidth ? `${remoteVideo.videoWidth} × ${remoteVideo.videoHeight}` : null);
-        updateVitals({
-          fps: fpsVal,
-          resolution: resVal,
-          path: stats.pathKind,
-          rtt: stats.rtt
-        });
-      }
-    }
-  }, 4000);
+  statsStartTimer = setTimeout(pollStats, 1000); // the vitals bar should not show dashes until the first interval ends
+  statsInterval = setInterval(pollStats, 4000);
 }
 
 
@@ -1189,6 +1347,7 @@ function renderBinaryFrame(buffer) {
       if (remoteCanvas.width !== img.width || remoteCanvas.height !== img.height) {
         remoteCanvas.width = img.width;
         remoteCanvas.height = img.height;
+        syncVideoTransforms();
       }
       canvasContext.drawImage(img, 0, 0, img.width, img.height);
     }
@@ -1212,6 +1371,7 @@ function renderBinaryFrame(buffer) {
 }
 
 function stopStatsPolling() {
+  clearTimeout(statsStartTimer);
   if (statsInterval) {
     clearInterval(statsInterval);
     statsInterval = null;
@@ -1223,74 +1383,53 @@ function leaveRoom() {
   if (isControlActive) {
     releaseControlLocally();
   }
+  clearViewerError();
+  clearInfo();
+  closeControlModal();
   if (zoomController) {
     zoomController.resetZoom();
   }
+  const leftRoom = isViewerSessionActive ? currentRoomId : null;
   isViewerSessionActive = false;
+  isSenderStopped = false;
+  isSenderGone = false;
+  sendersInRoom = 0;
   activeViewerPin = null;
-  connectedSenderId = null;
   resumableControllerToken = null;
   cancelViewerRejoin();
   getChatManager().setRoom(null);
-  stopStatsPolling();
 
   if (socket) {
     socket.emit('room:leave');
   }
 
-  if (webrtcPeer) {
-    webrtcPeer.close();
-    webrtcPeer = null;
-  }
-
-  if (remoteVideo.srcObject) {
-    remoteVideo.srcObject = null;
-  }
-  const vitalBatteryItem = document.getElementById('vitalBatteryItem');
-  const hudBatteryPill = document.getElementById('hudBatteryPill');
-  if (vitalBatteryItem) vitalBatteryItem.style.display = 'none';
-  if (hudBatteryPill) hudBatteryPill.style.display = 'none';
-  if (remoteCanvas && canvasContext) {
-    canvasContext.clearRect(0, 0, remoteCanvas.width, remoteCanvas.height);
-  }
-
-  tunnelStartTime = 0;
-  tunnelFramesReceived = 0;
-  tunnelFramesDropped = 0;
-  tunnelBytesReceived = 0;
-  tunnelNextFrameBlob = null;
-  tunnelIsRendering = false;
-
+  clearSenderMedia();
   stopVcamFramePump();
+  exitAutoFullscreen();
 
   const lastRoom = rememberedRoomId || currentRoomId || getSessionLastRoom();
   if (lastRoom) {
     rememberedRoomId = lastRoom;
-    showOverlay('Stream Inactive', `Left room "${lastRoom}". Click Reconnect to join again.`, true);
     if (roomIdInput && !roomIdInput.value) {
       roomIdInput.value = lastRoom;
     }
     if (accessPinInput && !accessPinInput.value && rememberedPin) {
       accessPinInput.value = rememberedPin;
     }
-  } else {
-    showOverlay('Stream Inactive', 'Enter the Room ID and click Join Stream to watch live', false);
+  }
+  copyJoinFieldsToOverlay();
+  showOverlay('Stream Inactive', leftRoom
+    ? `You left room "${leftRoom}". Join again or enter another room.`
+    : 'Enter the Room ID and click Join Stream to watch live');
+  const rosterCard = document.getElementById('rosterCard');
+  if (rosterCard) {
+    rosterCard.style.display = 'none';
   }
 
-  if (isControlActive) {
-    releaseControl();
-  }
   isHostControlEnabled = false;
   updateControlUIState();
 
   currentRoomId = null;
-
-  updateVitals({
-    fps: null,
-    resolution: null,
-    path: null,
-    rtt: null
-  });
 
   if (pythonLinkCard) {
     pythonLinkCard.style.display = 'none';
@@ -1299,22 +1438,12 @@ function leaveRoom() {
   if (appWorkspace) {
     appWorkspace.classList.remove('streaming-active');
   }
-  const viewerSidebarLeave = document.getElementById('viewerSidebarPane');
-  if (viewerSidebarLeave) {
-    viewerSidebarLeave.style.display = 'flex';
-  }
-  if (joinCard) {
-    joinCard.style.display = 'block';
-  }
   if (viewerSessionActivePanel) {
     viewerSessionActivePanel.style.display = 'none';
   }
 
   btnJoin.disabled = false;
   btnLeave.disabled = true;
-  pendingRemoteCandidates = [];
-  setPathIndicator(null);
-  lastLoggedPathKind = null;
   updateStatus('disconnected', 'Disconnected');
   logDiagnostic('Left room.');
 }
@@ -1322,20 +1451,48 @@ function leaveRoom() {
 btnJoin.addEventListener('click', joinRoom);
 btnLeave.addEventListener('click', leaveRoom);
 
+function showFullscreenUnsupported() {
+  showToast('Fullscreen is not supported in this browser', 'warn');
+}
+
 btnFullscreen.addEventListener('click', () => {
-  if (!document.fullscreenElement) {
+  if (document.fullscreenElement) {
+    document.exitFullscreen();
+  } else if (document.webkitFullscreenElement) {
+    document.webkitExitFullscreen();
+  } else if (typeof videoWrapper.requestFullscreen === 'function') {
     videoWrapper.requestFullscreen().catch((err) => {
       logDiagnostic(`Fullscreen error: ${err.message}`, 'WARN');
     });
+  } else if (typeof videoWrapper.webkitRequestFullscreen === 'function') {
+    videoWrapper.webkitRequestFullscreen();
+  } else if (typeof remoteVideo.webkitEnterFullscreen === 'function' && currentMediaMode !== 'tunnel-relay') {
+    try {
+      remoteVideo.webkitEnterFullscreen(); // iPhone: only a video element can be fullscreen
+    } catch (err) {
+      logDiagnostic(`Fullscreen error: ${err.message}`, 'WARN');
+      showFullscreenUnsupported();
+    }
   } else {
-    document.exitFullscreen();
+    showFullscreenUnsupported();
   }
 });
 
 const hudKeyboardPill = document.getElementById('hudKeyboardPill');
 
+function showControlActiveInfo() {
+  const isTouchDevice = matchesMedia('(pointer: coarse)');
+  showInfo(`Remote control active. Press Release${isTouchDevice ? '' : ' or Ctrl+Alt+Shift+Q'} to stop.`);
+}
+
+let wasKeyboardCaptured = false;
+
 function renderKeyboardCaptureState(state) {
   const info = describeKeyboardCapture(state);
+  if (wasKeyboardCaptured && isControlActive && state !== KeyboardCaptureState.LOCKED) {
+    showControlActiveInfo(); // the "Keyboard captured" message below is no longer true
+  }
+  wasKeyboardCaptured = state === KeyboardCaptureState.LOCKED;
   if (hudKeyboardPill) {
     hudKeyboardPill.style.display = info.label ? 'inline-flex' : 'none';
     hudKeyboardPill.textContent = info.label;
@@ -1344,7 +1501,7 @@ function renderKeyboardCaptureState(state) {
     hudKeyboardPill.disabled = !info.actionable;
   }
   if (state === KeyboardCaptureState.LOCKED) {
-    showInfo('Keyboard captured: Ctrl+W, Ctrl+T and Alt+Tab now go to the remote PC. Hold Esc to leave fullscreen.');
+    showInfo('Keyboard captured: Ctrl+W, Ctrl+T and Alt+Tab now go to the remote PC. Hold Esc to leave fullscreen, press Ctrl+Alt+Shift+Q to release control.');
   } else if (state === KeyboardCaptureState.UNSUPPORTED) {
     logDiagnostic('[CONTROL] Keyboard Lock unavailable (needs Chrome/Edge on https or localhost); browser shortcuts such as Ctrl+W will still act on this browser.', 'WARN');
   } else if (state === KeyboardCaptureState.FAILED) {
@@ -1363,17 +1520,71 @@ function syncKeyboardLock() {
   return keyboardCapture.sync(isControlActive);
 }
 
-function enterFullscreenForKeyboardCapture() {
+function matchesMedia(query) {
+  return typeof window.matchMedia === 'function' && window.matchMedia(query).matches;
+}
+
+let hasAutoFullscreen = false; // entered for remote control, so it ends together with the control
+
+function enterFullscreenForKeyboardCapture(isExplicit = false) {
   if (keyboardCapture.isFullscreen() || !videoWrapper || typeof videoWrapper.requestFullscreen !== 'function') {
     return;
   }
-  videoWrapper.requestFullscreen().catch((err) => {
+  if (!isExplicit && matchesMedia('(pointer: coarse)')) {
+    return; // no physical keyboard to capture on a touch device
+  }
+  videoWrapper.requestFullscreen().then(() => {
+    hasAutoFullscreen = true;
+    if (!isControlActive) {
+      exitAutoFullscreen();
+    }
+  }).catch((err) => {
     logDiagnostic(`[CONTROL] Fullscreen for keyboard capture was refused: ${err.message}`, 'WARN');
   });
 }
 
+function exitAutoFullscreen() {
+  if (!hasAutoFullscreen) {
+    return;
+  }
+  hasAutoFullscreen = false;
+  if (document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
+  }
+}
+
 if (hudKeyboardPill) {
-  hudKeyboardPill.addEventListener('click', enterFullscreenForKeyboardCapture);
+  hudKeyboardPill.addEventListener('click', () => enterFullscreenForKeyboardCapture(true));
+}
+
+const FullscreenNodeIds = [
+  'mobileControlToolbar', 'btnToolbarExpand', 'mobileModifierBar',
+  'interactionMethodSheet', 'shortcutsSheet', 'specialKeysSheet', 'controlSettingsSheet',
+  'controlModal', 'chatFloatingBtn', 'chatBackdrop', 'chatDrawer', 'appToastContainer'
+];
+
+/** Only the fullscreen element and its children are painted, so the controls outside the video move into it. */
+function moveControlsToFullscreenHost() {
+  const fullscreenElement = document.fullscreenElement || document.webkitFullscreenElement;
+  const host = fullscreenElement && fullscreenElement === videoWrapper ? videoWrapper : document.body;
+  const chatMessages = document.getElementById('chatMessages');
+  const chatScrollTop = chatMessages ? chatMessages.scrollTop : 0;
+  for (const id of FullscreenNodeIds) {
+    const node = document.getElementById(id);
+    if (node && node.parentNode !== host) { // a needless move would take the focus from the hidden keyboard input
+      host.appendChild(node);
+    }
+  }
+  if (chatMessages) {
+    chatMessages.scrollTop = chatScrollTop;
+  }
+}
+
+/** With a mouse the open toolbar would cover the taskbar of the remote PC. */
+function collapseToolbarInDesktopFullscreen() {
+  if (isControlActive && mobileRemoteController && keyboardCapture.isFullscreen() && matchesMedia('(hover: hover) and (pointer: fine)')) {
+    mobileRemoteController.setToolbarCollapsed(true);
+  }
 }
 
 function handleFullscreenChange() {
@@ -1382,6 +1593,12 @@ function handleFullscreenChange() {
   if (videoWrapper) {
     videoWrapper.classList.toggle('is-fullscreen', isFs);
   }
+  moveControlsToFullscreenHost();
+  if (!isFs) {
+    hasAutoFullscreen = false;
+  }
+  collapseToolbarInDesktopFullscreen();
+  handlePictureResize();
   syncKeyboardLock();
 }
 
@@ -1390,7 +1607,7 @@ document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
 
 if (videoWrapper) {
   videoWrapper.addEventListener('dblclick', (e) => {
-    if (e.target && e.target.closest('button, a, input, select')) {
+    if (e.target && e.target.closest('button, a, input, select, .control-bottom-sheet, .modal-overlay, #chatDrawer, #chatBackdrop')) {
       return;
     }
     if (isControlActive) {
@@ -1398,6 +1615,14 @@ if (videoWrapper) {
       return;
     }
     btnFullscreen.click();
+  });
+}
+
+if (remoteVideo) {
+  remoteVideo.addEventListener('click', () => {
+    if (!isControlActive && remoteVideo.srcObject && remoteVideo.paused) {
+      remoteVideo.play().then(clearPlaybackMessage).catch(() => {});
+    }
   });
 }
 
@@ -1432,11 +1657,37 @@ function syncVideoTransforms() {
   if (transformController.rotationDegrees !== 0) {
     parts.push(`rotate(${transformController.rotationDegrees}deg)`);
   }
+  if (transformController.rotationDegrees % 180 !== 0) {
+    // Turned by 90 degrees the picture box has its sides swapped; scale it so that it fits into the container again.
+    const isTunnel = currentMediaMode === 'tunnel-relay';
+    const videoWidth = isTunnel ? remoteCanvas.width : remoteVideo.videoWidth;
+    const videoHeight = isTunnel ? remoteCanvas.height : remoteVideo.videoHeight;
+    const { clientWidth, clientHeight } = videoWrapper;
+    if (videoWidth && videoHeight && clientWidth && clientHeight) {
+      const box = calculateVideoRenderBox(clientWidth, clientHeight, videoWidth, videoHeight);
+      parts.push(`scale(${Math.min(clientWidth / box.height, clientHeight / box.width).toFixed(4)})`);
+    }
+  }
   if (transformController.isMirrored) {
     parts.push('scaleX(-1)');
   }
   zoomController.setExternalTransform(parts.join(' '));
 }
+
+/** The drawn cursor and the scale of a turned picture are in pixels of the video area. */
+function handlePictureResize() {
+  syncVideoTransforms();
+  if (mobileRemoteController) {
+    mobileRemoteController.updateCursorOverlay(mobileRemoteController.normX, mobileRemoteController.normY);
+  }
+}
+
+window.addEventListener('resize', handlePictureResize);
+if (remoteVideo) {
+  remoteVideo.addEventListener('resize', syncVideoTransforms);
+  remoteVideo.addEventListener('loadedmetadata', syncVideoTransforms);
+}
+
 const btnHudFlipH = document.getElementById('btnHudFlipH');
 const btnHudRotate = document.getElementById('btnHudRotate');
 const btnHudGrid = document.getElementById('btnHudGrid');
@@ -1447,12 +1698,39 @@ const recIndicator = document.getElementById('recIndicator');
 const recTimerText = document.getElementById('recTimerText');
 const btnShareViewerLink = document.getElementById('btnShareViewerLink');
 
+function updateAudioButton() {
+  if (!btnHudAudio || !remoteVideo) {
+    return;
+  }
+  const stream = remoteVideo.srcObject;
+  const hasNoAudio = currentMediaMode === 'tunnel-relay' || Boolean(stream && stream.getAudioTracks().length === 0);
+  const isSoundOn = !hasNoAudio && !remoteVideo.muted;
+  const label = hasNoAudio ? 'The sender has no audio' : (isSoundOn ? 'Mute sound' : 'Unmute sound');
+  btnHudAudio.disabled = hasNoAudio;
+  btnHudAudio.style.color = isSoundOn ? '#10b981' : 'inherit';
+  btnHudAudio.title = label;
+  btnHudAudio.setAttribute('aria-label', label);
+  const wavesIcon = document.getElementById('audioWavesIcon');
+  const mutedIcon = document.getElementById('audioMutedIcon');
+  if (wavesIcon && mutedIcon) {
+    wavesIcon.style.display = isSoundOn ? 'inline' : 'none';
+    mutedIcon.style.display = isSoundOn ? 'none' : 'inline';
+  }
+}
+
 if (btnHudAudio && remoteVideo) {
   btnHudAudio.addEventListener('click', () => {
     remoteVideo.muted = !remoteVideo.muted;
-    btnHudAudio.style.color = remoteVideo.muted ? 'inherit' : '#10b981';
     logDiagnostic(`[Audio] Remote audio playback ${remoteVideo.muted ? 'muted' : 'unmuted'}.`, 'INFO');
   });
+  remoteVideo.addEventListener('volumechange', () => {
+    updateAudioButton();
+    if (!remoteVideo.muted) {
+      isMutedByAutoplay = false;
+      clearPlaybackMessage();
+    }
+  });
+  updateAudioButton();
 }
 
 if (btnPushToTalk) {
@@ -1515,7 +1793,14 @@ if (btnHudRecord && remoteVideo) {
       streamRecorder.stop();
     } else {
       if (currentRoomId) {
-        streamRecorder.start();
+        const isTunnel = currentMediaMode === 'tunnel-relay';
+        const hasPicture = !isTunnel || isTunnelActive();
+        if (hasPicture) {
+          streamRecorder.mediaElement = isTunnel ? remoteCanvas.captureStream() : remoteVideo;
+        }
+        if (!hasPicture || !streamRecorder.start()) {
+          showToast('Nothing to record yet', 'warn');
+        }
       } else {
         showViewerError('Join a live room before starting recording.');
       }
@@ -1528,6 +1813,7 @@ if (btnShareViewerLink) {
     const url = buildShareUrl('/viewer', {
       roomId: currentRoomId || roomIdInput?.value || '',
       pin: accessPinInput?.value || '',
+      mode: currentMediaMode,
       autostart: true
     });
     copyTextToClipboard(url, btnShareViewerLink, '✓ Link Copied!');
@@ -1542,17 +1828,20 @@ if (btnHudFullscreen) {
 
 if (btnHudSnapshot) {
   btnHudSnapshot.addEventListener('click', () => {
-    const targetElement = currentMediaMode === 'tunnel-relay' ? remoteCanvas : remoteVideo;
-    if (targetElement) {
-      const ok = captureFrameSnapshot(targetElement, 'viewer-stream-snapshot');
-      if (ok) {
-        logDiagnostic('[HUD] Captured stream still snapshot image.', 'INFO');
-      }
+    const isTunnel = currentMediaMode === 'tunnel-relay';
+    const hasPicture = !isTunnel || isTunnelActive(); // a canvas has a size even before the first frame
+    if (hasPicture && captureFrameSnapshot(isTunnel ? remoteCanvas : remoteVideo, 'viewer-stream-snapshot')) {
+      logDiagnostic('[HUD] Captured stream still snapshot image.', 'INFO');
+    } else {
+      showToast('No picture yet', 'warn');
     }
   });
 }
 
 if (btnHudPip) {
+  if (!document.pictureInPictureEnabled) {
+    btnHudPip.style.display = 'none';
+  }
   btnHudPip.addEventListener('click', async () => {
     if (document.pictureInPictureEnabled && remoteVideo) {
       try {
@@ -1615,7 +1904,7 @@ function updateControlUIState() {
 
   if (isControlActive) {
     if (viewerControlStatusBadge) {
-      viewerControlStatusBadge.textContent = 'Controlling Host';
+      viewerControlStatusBadge.textContent = 'Controlling';
       viewerControlStatusBadge.style.background = 'rgba(16, 185, 129, 0.2)';
       viewerControlStatusBadge.style.color = 'var(--accent-emerald)';
     }
@@ -1627,7 +1916,7 @@ function updateControlUIState() {
     }
   } else if (isHostControlEnabled) {
     if (viewerControlStatusBadge) {
-      viewerControlStatusBadge.textContent = 'Host Enabled';
+      viewerControlStatusBadge.textContent = 'Available';
       viewerControlStatusBadge.style.background = 'rgba(56, 189, 248, 0.2)';
       viewerControlStatusBadge.style.color = 'var(--accent-cyan)';
     }
@@ -1638,12 +1927,12 @@ function updateControlUIState() {
       viewerControlActiveState.style.display = 'none';
     }
     if (viewerControlHelpText) {
-      viewerControlHelpText.textContent = 'Host has enabled remote control. Click below to enter the 6-digit PIN or permanent password.';
+      viewerControlHelpText.textContent = 'The sender allows remote control. Click below to enter the Control PIN or the permanent password.';
       viewerControlHelpText.style.color = 'var(--text-secondary)';
     }
   } else {
     if (viewerControlStatusBadge) {
-      viewerControlStatusBadge.textContent = 'Host Disabled';
+      viewerControlStatusBadge.textContent = 'Off on sender';
       viewerControlStatusBadge.style.background = 'rgba(255, 255, 255, 0.1)';
       viewerControlStatusBadge.style.color = 'var(--text-muted)';
     }
@@ -1654,7 +1943,7 @@ function updateControlUIState() {
       viewerControlActiveState.style.display = 'none';
     }
     if (viewerControlHelpText) {
-      viewerControlHelpText.textContent = 'Host has not enabled remote control yet. You can still enter your PIN or password.';
+      viewerControlHelpText.textContent = ControlOffText;
       viewerControlHelpText.style.color = 'var(--text-muted)';
     }
   }
@@ -1664,10 +1953,31 @@ function updateControlUIState() {
     btnHudControl.style.color = isControlActive ? 'var(--accent-cyan)' : 'inherit';
     btnHudControl.title = isControlActive
       ? 'Active Remote Desktop Control (Click to Release)'
-      : (isHostControlEnabled ? 'Request Remote Desktop Control (Ready)' : 'Remote Desktop Control (Host Disabled)');
+      : (isHostControlEnabled ? 'Request Remote Desktop Control (Ready)' : 'Remote Desktop Control (Off on sender)');
   }
   if (hudControlPill) {
     hudControlPill.style.display = isControlActive ? 'inline-flex' : 'none';
+  }
+  if (btnSidebarRequestControl) {
+    btnSidebarRequestControl.disabled = !isHostControlEnabled;
+  }
+  if (btnSubmitControl) {
+    btnSubmitControl.disabled = !isHostControlEnabled;
+  }
+  refreshControlModalStatus();
+}
+
+/** Keep the open dialog in step with the sender's switch; other messages (wrong PIN) stay as they are. */
+function refreshControlModalStatus() {
+  if (!controlModalStatus) {
+    return;
+  }
+  if (!isHostControlEnabled) {
+    controlModalStatus.textContent = ControlOffText;
+    controlModalStatus.style.color = 'var(--accent-amber)';
+  } else if (controlModalStatus.textContent === ControlOffText) {
+    controlModalStatus.textContent = '';
+    controlModalStatus.style.color = 'inherit';
   }
 }
 
@@ -1676,30 +1986,19 @@ function openControlModal() {
     showViewerError('Join a live room first to request remote desktop control.');
     return;
   }
-  if (controlModal) {
-    controlModal.style.display = 'flex';
-    if (controlCredentialInput) {
-      if (autoControlPinInput && autoControlPinInput.value.trim() && !controlCredentialInput.value) {
-        controlCredentialInput.value = autoControlPinInput.value.trim();
-      }
-      controlCredentialInput.focus();
-    }
-    if (controlModalStatus) {
-      if (!isHostControlEnabled) {
-        controlModalStatus.textContent = 'Note: Remote Control is currently disabled on the host PC. You may enter the PIN now, or ask the host to check "Remote Desktop Control".';
-        controlModalStatus.style.color = 'var(--accent-amber)';
-      } else {
-        controlModalStatus.textContent = '';
-        controlModalStatus.style.color = 'inherit';
-      }
-    }
+  if (controlCredentialInput && autoControlPinInput && autoControlPinInput.value.trim() && !controlCredentialInput.value) {
+    controlCredentialInput.value = autoControlPinInput.value.trim();
   }
+  if (controlModalStatus) {
+    controlModalStatus.textContent = '';
+    controlModalStatus.style.color = 'inherit';
+  }
+  refreshControlModalStatus();
+  openModal(controlModal, controlCredentialInput);
 }
 
-function closeControlModal() {
-  if (controlModal) {
-    controlModal.style.display = 'none';
-  }
+function closeControlModal(options) {
+  closeModal(controlModal, options);
 }
 
 function submitControlRequest(credentialOverride = null) {
@@ -1731,18 +2030,19 @@ function submitControlRequest(credentialOverride = null) {
       if (controlCredentialInput) {
         controlCredentialInput.blur();
       }
+      // Before anything else: the next Enter belongs to the remote PC, not to the button that opened the dialog.
+      closeControlModal({ restoreFocus: false });
       // Reserved shortcuts (Ctrl+W, Ctrl+T) are only delivered while fullscreen with Keyboard Lock; the lease
       // answer arrives within the click's activation window, so fullscreen can still be requested here.
       activateControlLease(response);
       enterFullscreenForKeyboardCapture();
       syncKeyboardLock();
-      closeControlModal();
     } else {
       const errMsg = response && response.error ? response.error : 'Failed to acquire control lease';
       if (controlModal && controlModal.style.display !== 'flex') {
         openControlModal();
       }
-      if (controlModalStatus) {
+      if (controlModalStatus && isHostControlEnabled) {
         controlModalStatus.textContent = errMsg;
         controlModalStatus.style.color = 'var(--accent-red)';
       }
@@ -1755,9 +2055,41 @@ function activateControlLease(response) {
   isControlActive = true;
   controllerToken = response.controllerToken || null;
   startClipboardSync();
+  setViewTransformsLocked(true);
   updateControlUIState();
+  collapseToolbarInDesktopFullscreen();
+  const isTouchDevice = matchesMedia('(pointer: coarse)');
+  if (mobileRemoteController && isTouchDevice) {
+    // In mouse mode a tap clicks where the remote cursor is, so put it under the arrow drawn on this screen.
+    sendControlInput({ type: 'mouse_move', x: mobileRemoteController.normX, y: mobileRemoteController.normY });
+  }
   logDiagnostic('[CONTROL] Remote desktop control lease granted.', 'INFO');
-  showInfo('Remote desktop control active. Press Release button to exit.');
+  clearViewerError();
+  showControlActiveInfo();
+}
+
+/** Clicks are translated for an upright picture only, so Mirror and Rotate are switched off while controlling. */
+function setViewTransformsLocked(isLocked) {
+  if (isLocked) {
+    transformController.isMirrored = false;
+    transformController.rotationDegrees = 0;
+    if (btnHudFlipH) {
+      btnHudFlipH.style.color = 'inherit';
+    }
+    syncVideoTransforms();
+  }
+  for (const button of [btnHudFlipH, btnHudRotate]) {
+    if (button) {
+      button.dataset.title = button.dataset.title || button.title;
+      button.disabled = isLocked;
+      button.title = isLocked ? 'Not available while controlling' : button.dataset.title;
+    }
+  }
+}
+
+function showControlEnded(message) {
+  showInfo(message, ControlEndMessageMs);
+  showToast(message, 'warn', ControlEndMessageMs); // on phones the sidebar message is below the picture
 }
 
 /**
@@ -1768,6 +2100,7 @@ function resumeControlLease() {
   const token = resumableControllerToken;
   resumableControllerToken = null;
   if (!token || !isHostControlEnabled || !socket || !currentRoomId) {
+    exitAutoFullscreen();
     return;
   }
   socket.emit('control:request-lease', { roomId: currentRoomId, credential: '', controllerToken: token }, (response) => {
@@ -1776,6 +2109,7 @@ function resumeControlLease() {
       syncKeyboardLock();
     } else {
       logDiagnostic('[CONTROL] The control lease could not be resumed; request control again.', 'WARN');
+      exitAutoFullscreen();
     }
   });
 }
@@ -1787,7 +2121,7 @@ function releaseControl() {
   releaseControlLocally();
 }
 
-function releaseControlLocally() {
+function releaseControlLocally({ keepFullscreen = false } = {}) {
   if (isControlActive) {
     isControlActive = false;
     // Every path that ends control (release, revoke, host disabled, sender left, disconnect, leave, unload) ends up here.
@@ -1796,9 +2130,13 @@ function releaseControlLocally() {
     controllerToken = null;
     // Flushes any key still held back for a clipboard sync, in order, and then releases everything on the host.
     sendControlInput({ type: 'release_all' });
+    setViewTransformsLocked(false);
     updateControlUIState();
+    if (!keepFullscreen) {
+      exitAutoFullscreen();
+    }
     logDiagnostic('[CONTROL] Remote desktop control released.', 'INFO');
-    showInfo('Remote desktop control released.');
+    showInfo('Remote desktop control released.', ControlEndMessageMs);
   }
 }
 
@@ -1933,11 +2271,11 @@ function setupRemoteControlHandlers() {
   }
 
   if (btnCloseControlModal) {
-    btnCloseControlModal.addEventListener('click', closeControlModal);
+    btnCloseControlModal.addEventListener('click', () => closeControlModal());
   }
 
   if (btnCancelControlModal) {
-    btnCancelControlModal.addEventListener('click', closeControlModal);
+    btnCancelControlModal.addEventListener('click', () => closeControlModal());
   }
   if (controlModal) {
     controlModal.addEventListener('click', (e) => {
@@ -1957,18 +2295,20 @@ function setupRemoteControlHandlers() {
   }
 
   if (btnToggleControlCred && controlCredentialInput) {
-    setupPasswordToggle('controlCredentialInput', 'btnToggleControlCred');
+    setupPasswordToggle('btnToggleControlCred', 'controlCredentialInput');
   }
 
   if (btnToggleAutoControlPin && autoControlPinInput) {
-    setupPasswordToggle('autoControlPinInput', 'btnToggleAutoControlPin');
+    setupPasswordToggle('btnToggleAutoControlPin', 'autoControlPinInput');
   }
 
   if (controlCredentialInput) {
     controlCredentialInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        submitControlRequest();
+        if (isHostControlEnabled) {
+          submitControlRequest();
+        }
       }
     });
   }
@@ -1992,29 +2332,99 @@ function setupRemoteControlHandlers() {
     let lastPointerMoveX = -1;
     let lastPointerMoveY = -1;
 
-    targetEl.addEventListener('pointermove', (e) => {
-      if (!isControlActive || isTouchOrSynthetic(e)) {
-        return;
-      }
-      const now = performance.now();
-      if (now - lastPointerMoveSentAt < 16) {
-        return;
-      }
-      const rect = targetEl.getBoundingClientRect();
-      const vw = targetEl.videoWidth || targetEl.width || rect.width;
-      const vh = targetEl.videoHeight || targetEl.height || rect.height;
+    // The wrapper is not transformed by the zoom, so scale and pan are applied exactly once (as in the touch path).
+    const toHostCoords = (clientX, clientY) => {
+      const rect = videoWrapper.getBoundingClientRect();
       const zoomState = zoomController ? zoomController.getState() : { scale: 1.0, panX: 0, panY: 0 };
-      const coords = translateScreenCoordinates(
-        e.clientX,
-        e.clientY,
+      return translateScreenCoordinates(
+        clientX,
+        clientY,
         rect,
-        vw,
-        vh,
+        targetEl.videoWidth || targetEl.width || rect.width,
+        targetEl.videoHeight || targetEl.height || rect.height,
         true,
         zoomState.scale,
         zoomState.panX,
         zoomState.panY
       );
+    };
+
+    const sendPointerPosition = (coords) => {
+      sendControlInput({
+        type: 'mouse_move',
+        x: coords.x,
+        y: coords.y
+      });
+      if (mobileRemoteController) {
+        mobileRemoteController.updateCursorOverlay(coords.x, coords.y);
+      }
+    };
+
+    // While zoomed in, a pointer resting near an edge pans the picture until the edge of the remote screen is visible.
+    const EdgePanMarginPx = 28;
+    const EdgePanStepPx = 12;
+    let edgePanFrame = null;
+    let pointerClientX = 0;
+    let pointerClientY = 0;
+
+    const isZoomedIn = () => Boolean(zoomController) && zoomController.getState().scale > 1.001;
+
+    const stopEdgePan = () => {
+      if (edgePanFrame !== null) {
+        window.cancelAnimationFrame(edgePanFrame);
+        edgePanFrame = null;
+      }
+    };
+
+    const stepEdgePan = () => {
+      edgePanFrame = null;
+      if (!isControlActive || !isZoomedIn()) {
+        return;
+      }
+      const rect = videoWrapper.getBoundingClientRect();
+      const coords = toHostCoords(pointerClientX, pointerClientY);
+      if (!coords) {
+        return;
+      }
+      let panX = 0;
+      let panY = 0;
+      if (pointerClientX - rect.left <= EdgePanMarginPx && coords.x > 0) {
+        panX = EdgePanStepPx;
+      } else if (rect.right - pointerClientX <= EdgePanMarginPx && coords.x < 1) {
+        panX = -EdgePanStepPx;
+      }
+      if (pointerClientY - rect.top <= EdgePanMarginPx && coords.y > 0) {
+        panY = EdgePanStepPx;
+      } else if (rect.bottom - pointerClientY <= EdgePanMarginPx && coords.y < 1) {
+        panY = -EdgePanStepPx;
+      }
+      if (panX === 0 && panY === 0) {
+        return;
+      }
+      const before = zoomController.getState();
+      zoomController.panBy(panX, panY);
+      const after = zoomController.getState();
+      if (after.panX === before.panX && after.panY === before.panY) {
+        return;
+      }
+      sendPointerPosition(toHostCoords(pointerClientX, pointerClientY));
+      edgePanFrame = window.requestAnimationFrame(stepEdgePan);
+    };
+
+    targetEl.addEventListener('pointermove', (e) => {
+      if (!isControlActive || isTouchOrSynthetic(e)) {
+        return;
+      }
+      pointerClientX = e.clientX;
+      pointerClientY = e.clientY;
+      if (edgePanFrame === null && isZoomedIn()) {
+        edgePanFrame = window.requestAnimationFrame(stepEdgePan);
+      }
+      const now = performance.now();
+      if (now - lastPointerMoveSentAt < 16) {
+        return;
+      }
+      const coords = toHostCoords(e.clientX, e.clientY);
       if (coords) {
         if (Math.abs(coords.x - lastPointerMoveX) < 0.0005 && Math.abs(coords.y - lastPointerMoveY) < 0.0005) {
           return;
@@ -2022,37 +2432,14 @@ function setupRemoteControlHandlers() {
         lastPointerMoveSentAt = now;
         lastPointerMoveX = coords.x;
         lastPointerMoveY = coords.y;
-        sendControlInput({
-          type: 'mouse_move',
-          x: coords.x,
-          y: coords.y
-        });
-        if (mobileRemoteController) {
-          mobileRemoteController.updateCursorOverlay(coords.x, coords.y);
-        }
+        sendPointerPosition(coords);
       }
     });
 
-    targetEl.addEventListener('pointerdown', (e) => {
-      if (!isControlActive || isTouchOrSynthetic(e)) {
-        return;
-      }
-      e.preventDefault();
-      const rect = targetEl.getBoundingClientRect();
-      const vw = targetEl.videoWidth || targetEl.width || rect.width;
-      const vh = targetEl.videoHeight || targetEl.height || rect.height;
-      const zoomState = zoomController ? zoomController.getState() : { scale: 1.0, panX: 0, panY: 0 };
-      const coords = translateScreenCoordinates(
-        e.clientX,
-        e.clientY,
-        rect,
-        vw,
-        vh,
-        true,
-        zoomState.scale,
-        zoomState.panX,
-        zoomState.panY
-      );
+    targetEl.addEventListener('pointerleave', stopEdgePan);
+
+    const sendButton = (e, type) => {
+      const coords = toHostCoords(e.clientX, e.clientY);
       let button = 'left';
       if (e.button === 1) {
         button = 'middle';
@@ -2060,19 +2447,24 @@ function setupRemoteControlHandlers() {
         button = 'right';
       }
       if (coords) {
-        sendControlInput({
-          type: 'mouse_move',
-          x: coords.x,
-          y: coords.y
-        });
-        if (mobileRemoteController) {
-          mobileRemoteController.updateCursorOverlay(coords.x, coords.y);
-        }
+        sendPointerPosition(coords);
       }
       sendControlInput({
-        type: 'mouse_down',
+        type,
         button
       });
+    };
+
+    targetEl.addEventListener('pointerdown', (e) => {
+      if (!isControlActive || isTouchOrSynthetic(e)) {
+        return;
+      }
+      e.preventDefault();
+      // preventDefault() keeps the focus where it was; after a click on the picture the keyboard belongs to the remote PC.
+      if (document.activeElement && document.activeElement !== document.body) {
+        document.activeElement.blur();
+      }
+      sendButton(e, 'mouse_down');
     });
 
     targetEl.addEventListener('pointerup', (e) => {
@@ -2080,41 +2472,7 @@ function setupRemoteControlHandlers() {
         return;
       }
       e.preventDefault();
-      const rect = targetEl.getBoundingClientRect();
-      const vw = targetEl.videoWidth || targetEl.width || rect.width;
-      const vh = targetEl.videoHeight || targetEl.height || rect.height;
-      const zoomState = zoomController ? zoomController.getState() : { scale: 1.0, panX: 0, panY: 0 };
-      const coords = translateScreenCoordinates(
-        e.clientX,
-        e.clientY,
-        rect,
-        vw,
-        vh,
-        true,
-        zoomState.scale,
-        zoomState.panX,
-        zoomState.panY
-      );
-      let button = 'left';
-      if (e.button === 1) {
-        button = 'middle';
-      } else if (e.button === 2) {
-        button = 'right';
-      }
-      if (coords) {
-        sendControlInput({
-          type: 'mouse_move',
-          x: coords.x,
-          y: coords.y
-        });
-        if (mobileRemoteController) {
-          mobileRemoteController.updateCursorOverlay(coords.x, coords.y);
-        }
-      }
-      sendControlInput({
-        type: 'mouse_up',
-        button
-      });
+      sendButton(e, 'mouse_up');
     });
 
     targetEl.addEventListener('contextmenu', (e) => {
@@ -2151,6 +2509,18 @@ function setupRemoteControlHandlers() {
     if (!isControlActive) {
       return;
     }
+    if (e.ctrlKey && e.altKey && e.shiftKey && e.code === 'KeyQ') {
+      e.preventDefault();
+      e.stopPropagation();
+      releaseControl();
+      return;
+    }
+    if (e.key === 'Escape' && mobileRemoteController && document.querySelector('.control-bottom-sheet.open')) {
+      e.preventDefault();
+      e.stopPropagation();
+      mobileRemoteController.closeAllSheets();
+      return;
+    }
     if (e.repeat && MODIFIER_CODES.has(e.code)) {
       e.preventDefault();
       e.stopPropagation();
@@ -2161,7 +2531,8 @@ function setupRemoteControlHandlers() {
       return;
     }
 
-    if (e.ctrlKey || e.altKey || e.metaKey || e.code === 'Tab' || e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'PageUp' || e.code === 'PageDown' || e.code === 'Backspace' || e.code === 'Home' || e.code === 'End') {
+    // A forwarded key must not also act on this browser or on a focused button. Escape keeps its way out of fullscreen.
+    if (e.code !== 'Escape') {
       e.preventDefault();
       e.stopPropagation();
     }
@@ -2180,7 +2551,7 @@ function setupRemoteControlHandlers() {
     if (targetTag === 'input' || targetTag === 'textarea' || targetTag === 'select' || (document.activeElement && document.activeElement.isContentEditable)) {
       return;
     }
-    if (e.ctrlKey || e.altKey || e.metaKey) {
+    if (e.code !== 'Escape') {
       e.preventDefault();
       e.stopPropagation();
     }
@@ -2249,6 +2620,19 @@ if (streamParams.mode && mediaModeSelect) {
 if (streamParams.controlPin && autoControlPinInput) {
   autoControlPinInput.value = streamParams.controlPin;
 }
+
+/** The two join forms follow each other on "input" events, which values set by the page do not fire. */
+function copyJoinFieldsToOverlay() {
+  const overlayRoom = document.getElementById('overlayRoomId');
+  const overlayPin = document.getElementById('overlayAccessPin');
+  if (overlayRoom && roomIdInput) {
+    overlayRoom.value = roomIdInput.value;
+  }
+  if (overlayPin && accessPinInput) {
+    overlayPin.value = accessPinInput.value;
+  }
+}
+
 function syncOverlayInputs() {
   const overlayRoom = document.getElementById('overlayRoomId');
   const overlayPin = document.getElementById('overlayAccessPin');
@@ -2329,6 +2713,15 @@ function syncOverlayInputs() {
   if (overlayPin) {
     overlayPin.addEventListener('keydown', handleEnterJoin);
     overlayPin.addEventListener('input', clearViewerError);
+  }
+  if (overlayAutoControl) {
+    overlayAutoControl.addEventListener('keydown', handleEnterJoin);
+  }
+  // The fields are prefilled and masked: without the selection a typed PIN is appended to one nobody sees.
+  for (const pinField of [overlayPin, accessPinInput]) {
+    if (pinField) {
+      pinField.addEventListener('focus', () => pinField.select());
+    }
   }
   setupPasswordToggle('btnToggleOverlayPin', 'overlayAccessPin');
 }

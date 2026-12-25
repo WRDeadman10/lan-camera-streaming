@@ -19,15 +19,26 @@ export function clearError() {
   }
 }
 
-export function showInfo(message) {
+let infoTimer = null;
+
+/**
+ * @param {string} message
+ * @param {number} [timeoutMs=0] Hide the message after this time; 0 keeps it until clearInfo()
+ */
+export function showInfo(message, timeoutMs = 0) {
+  clearTimeout(infoTimer);
   const alert = document.getElementById('infoAlert');
   if (alert) {
     alert.textContent = message;
     alert.classList.add('visible');
+    if (timeoutMs > 0) {
+      infoTimer = setTimeout(clearInfo, timeoutMs);
+    }
   }
 }
 
 export function clearInfo() {
+  clearTimeout(infoTimer);
   const alert = document.getElementById('infoAlert');
   if (alert) {
     alert.textContent = '';
@@ -312,7 +323,10 @@ export function updateVitals({ fps, resolution, path, viewers, rtt } = {}) {
     } else if (path === 'internet') {
       pathEl.textContent = 'STUN Direct (0 B zrok)';
       pathEl.className = 'vital-value vital-badge-internet';
-    } else if (path === 'relay' || path === 'tunnel-relay') {
+    } else if (path === 'relay') {
+      pathEl.textContent = 'TURN Relay (0 B zrok)';
+      pathEl.className = 'vital-value vital-badge-relay';
+    } else if (path === 'tunnel-relay') {
       pathEl.textContent = 'zrok Relay (Uses Quota)';
       pathEl.className = 'vital-value vital-badge-relay';
     } else {
@@ -347,7 +361,12 @@ export function showToast(message, type = 'info', durationMs = 2600) {
     container = document.createElement('div');
     container.id = 'appToastContainer';
     container.className = 'app-toast-container';
-    document.body.appendChild(container);
+  }
+  // Only the fullscreen element and its children are painted in fullscreen; a <video> does not paint children.
+  const fullscreenElement = document.fullscreenElement;
+  const host = fullscreenElement && fullscreenElement.tagName !== 'VIDEO' ? fullscreenElement : document.body;
+  if (container.parentNode !== host) {
+    host.appendChild(container);
   }
   const toast = document.createElement('div');
   toast.className = `app-toast toast-${type}`;
@@ -373,10 +392,10 @@ export function captureFrameSnapshot(mediaElement, baseFilename = 'stream-snapsh
     return false;
   }
   const isVideo = mediaElement.tagName.toLowerCase() === 'video';
-  const width = isVideo ? (mediaElement.videoWidth || 1280) : mediaElement.width;
-  const height = isVideo ? (mediaElement.videoHeight || 720) : mediaElement.height;
+  const width = isVideo ? mediaElement.videoWidth : mediaElement.width;
+  const height = isVideo ? mediaElement.videoHeight : mediaElement.height;
 
-  if (width === 0 || height === 0) {
+  if (!width || !height) {
     return false;
   }
 
@@ -475,13 +494,13 @@ export function setupPasswordToggle(btnId, inputId) {
   if (!btn || !input) {
     return;
   }
+  const startsAsPassword = input.type === 'password';
   btn.addEventListener('click', () => {
-    if (input.classList.contains('pin-masked')) {
-      input.classList.remove('pin-masked');
-      btn.textContent = 'Hide';
-    } else {
-      input.classList.add('pin-masked');
-      btn.textContent = 'Show';
+    const isRevealing = input.classList.contains('pin-masked');
+    input.classList.toggle('pin-masked', !isRevealing);
+    btn.textContent = isRevealing ? 'Hide' : 'Show';
+    if (startsAsPassword) {
+      input.type = isRevealing ? 'text' : 'password';
     }
   });
 }
@@ -725,7 +744,7 @@ export function parseUrlStreamParams() {
 /**
  * Construct deep link for sharing room access.
  */
-export function buildShareUrl(targetPath, { roomId, pin, autostart = true }) {
+export function buildShareUrl(targetPath, { roomId, pin, mode, autostart = true }) {
   const url = new URL(targetPath, window.location.origin);
   if (roomId) {
     url.searchParams.set('room', roomId);
@@ -733,10 +752,61 @@ export function buildShareUrl(targetPath, { roomId, pin, autostart = true }) {
   if (pin) {
     url.searchParams.set('pin', pin);
   }
+  if (mode === 'tunnel-relay') {
+    url.searchParams.set('mode', mode); // a viewer that joins with the other mode is refused
+  }
   if (autostart) {
     url.searchParams.set('autostart', '1');
   }
   return url.toString();
+}
+
+let modalOpener = null;
+
+function setPageBehindModalInert(isInert, overlay) {
+  for (const id of ['appShell', 'chatFloatingBtn', 'chatDrawer']) {
+    const element = document.getElementById(id);
+    if (element) {
+      // In fullscreen the overlay is moved into the video container; an inert ancestor would disable the dialog too.
+      element.inert = isInert && !element.contains(overlay);
+    }
+  }
+}
+
+/**
+ * Show a .modal-overlay. Keyboard focus moves into it and cannot reach the page behind until closeModal().
+ * @param {HTMLElement} overlay
+ * @param {HTMLElement} [firstField] Element that receives focus
+ */
+export function openModal(overlay, firstField = null) {
+  if (!overlay) {
+    return;
+  }
+  if (overlay.style.display !== 'flex') {
+    modalOpener = document.activeElement;
+  }
+  overlay.style.display = 'flex';
+  setPageBehindModalInert(true, overlay);
+  if (firstField) {
+    firstField.focus();
+  }
+}
+
+/**
+ * @param {HTMLElement} overlay
+ * @param {Object} [options]
+ * @param {boolean} [options.restoreFocus=true] false when the next key press is meant for something else (remote control)
+ */
+export function closeModal(overlay, { restoreFocus = true } = {}) {
+  if (!overlay || overlay.style.display === 'none') {
+    return;
+  }
+  overlay.style.display = 'none';
+  setPageBehindModalInert(false, overlay);
+  if (restoreFocus && modalOpener && modalOpener.isConnected && typeof modalOpener.focus === 'function') {
+    modalOpener.focus();
+  }
+  modalOpener = null;
 }
 
 /**

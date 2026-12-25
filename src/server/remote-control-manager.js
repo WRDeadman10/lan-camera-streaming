@@ -403,7 +403,7 @@ export class RemoteControlManager {
   requestLease(roomId, socketId, credential, options = {}) {
     const room = this.rooms.get(roomId);
     if (!room || !room.enabled) {
-      return { success: false, error: 'Remote desktop control is not enabled by the host.' };
+      return { success: false, error: 'Remote desktop control is not enabled by the sender.' };
     }
 
     const rateId = options.clientIp || socketId;

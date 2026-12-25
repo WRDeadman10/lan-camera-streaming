@@ -4,7 +4,7 @@
  * and WebRTC peer connection to viewer.
  */
 
-import { showError, clearError, showInfo, clearInfo, showToast, updateStatus, logDiagnostic, parseCandidateSummary, setupDiagnosticsControls, setPathIndicator, describePath, isLocalHostname, fetchLocalServerOrigin, updateVitals, captureFrameSnapshot, copyTextToClipboard, setupCollapsibleDrawer, setupPasswordToggle, StreamRecorder, WakeLockController, StreamTransformController, parseUrlStreamParams, buildShareUrl, closeSocketOnPageLeave } from './ui-utils.js';
+import { showError, clearError, showInfo, clearInfo, showToast, updateStatus, logDiagnostic, parseCandidateSummary, setupDiagnosticsControls, setPathIndicator, describePath, isLocalHostname, fetchLocalServerOrigin, updateVitals, captureFrameSnapshot, copyTextToClipboard, setupCollapsibleDrawer, setupPasswordToggle, StreamRecorder, WakeLockController, StreamTransformController, parseUrlStreamParams, buildShareUrl, closeSocketOnPageLeave, openModal, closeModal } from './ui-utils.js';
 import { CameraManager } from './camera-manager.js';
 import { WebRtcPeer } from './webrtc-peer.js';
 import { BatteryMonitor } from './battery-monitor.js';
@@ -192,6 +192,9 @@ if (encoderPreferenceSelect) {
       setHardwareH264Unsupported(false);
     }
     logDiagnostic(`[ENCODER] Video encoder preference set to "${encoderPreferenceSelect.value}". Applies to the next viewer connection.`, 'INFO');
+    if (isStreamingActive()) {
+      showInfo('The video encoder applies to the next viewer that connects.', 3500);
+    }
   });
 }
 
@@ -200,6 +203,16 @@ if (encoderPreferenceSelect) {
 function getContentHintForCurrentSource() {
   const wantsDetail = screenContentHintSelect && screenContentHintSelect.value === 'detail';
   return sourceSelect && sourceSelect.value === 'screen' && wantsDetail ? 'detail' : 'motion';
+}
+
+if (screenContentHintSelect) {
+  screenContentHintSelect.addEventListener('change', () => {
+    const videoTrack = isStreamingActive() ? cameraManager.currentStream.getVideoTracks()[0] : null;
+    if (videoTrack) {
+      const hint = getContentHintForCurrentSource();
+      videoTrack.contentHint = hint;
+    }
+  });
 }
 
 function describeQualityMode(mode) {
@@ -325,6 +338,9 @@ const focusModeGroup = document.getElementById('focusModeGroup');
 const focusDistanceGroup = document.getElementById('focusDistanceGroup');
 const resolutionGroup = document.getElementById('resolutionGroup');
 const resolutionLabel = document.querySelector('label[for="cameraResolution"]');
+const audioToggle = document.getElementById('audioToggle');
+const audioToggleGroup = document.getElementById('audioToggleGroup');
+const audioToggleLabel = document.getElementById('audioToggleLabel');
 
 // Remote Desktop Control DOM Elements
 const controlToggle = document.getElementById('controlToggle');
@@ -406,7 +422,7 @@ const PermanentJoinErrors = new Map([
   ['SENDER_BUSY', 'Room already has an active sender. Change the Room ID or stop the other sender.'],
   ['INVALID_PIN', 'Wrong access PIN. Correct it and press Start again.'],
   ['INVALID_ROOM_ID', 'Invalid Room ID. Use 3-32 letters, digits, "-" or "_".'],
-  ['MODE_MISMATCH', 'Viewers are waiting in this room with another Media Transport Mode. Select the same mode, or use a different Room ID.']
+  ['MODE_MISMATCH', 'Viewers are waiting in this room with another Transport Mode. Select the same mode, or use a different Room ID.']
 ]);
 
 /**
@@ -433,7 +449,8 @@ function updateSourceInputsVisibility() {
     if (cameraSelectGroup) { cameraSelectGroup.style.display = 'none'; }
     if (focusModeGroup) { focusModeGroup.style.display = 'none'; }
     if (focusDistanceGroup) { focusDistanceGroup.style.display = 'none'; }
-    if (resolutionLabel) { resolutionLabel.textContent = 'Resolution'; }
+    if (resolutionGroup) { resolutionGroup.style.display = 'none'; }
+    if (audioToggleGroup) { audioToggleGroup.style.display = 'none'; }
   } else if (value === 'url') {
     if (fileInputGroup) { fileInputGroup.style.display = 'none'; }
     if (urlInputGroup) { urlInputGroup.style.display = 'block'; }
@@ -441,7 +458,8 @@ function updateSourceInputsVisibility() {
     if (cameraSelectGroup) { cameraSelectGroup.style.display = 'none'; }
     if (focusModeGroup) { focusModeGroup.style.display = 'none'; }
     if (focusDistanceGroup) { focusDistanceGroup.style.display = 'none'; }
-    if (resolutionLabel) { resolutionLabel.textContent = 'Resolution'; }
+    if (resolutionGroup) { resolutionGroup.style.display = 'none'; }
+    if (audioToggleGroup) { audioToggleGroup.style.display = 'none'; }
   } else if (value === 'screen') {
     if (fileInputGroup) { fileInputGroup.style.display = 'none'; }
     if (urlInputGroup) { urlInputGroup.style.display = 'none'; }
@@ -451,6 +469,8 @@ function updateSourceInputsVisibility() {
     if (focusDistanceGroup) { focusDistanceGroup.style.display = 'none'; }
     if (resolutionGroup) { resolutionGroup.style.display = 'block'; }
     if (resolutionLabel) { resolutionLabel.textContent = 'Quality / Resolution'; }
+    if (audioToggleGroup) { audioToggleGroup.style.display = 'block'; }
+    if (audioToggleLabel) { audioToggleLabel.textContent = 'Share computer sound'; }
   } else {
     // webcam
     if (fileInputGroup) { fileInputGroup.style.display = 'none'; }
@@ -460,6 +480,11 @@ function updateSourceInputsVisibility() {
     if (focusModeGroup) { focusModeGroup.style.display = 'block'; }
     if (resolutionGroup) { resolutionGroup.style.display = 'block'; }
     if (resolutionLabel) { resolutionLabel.textContent = 'Quality / Resolution'; }
+    if (audioToggleGroup) { audioToggleGroup.style.display = 'block'; }
+    if (audioToggleLabel) { audioToggleLabel.textContent = 'Enable microphone audio broadcast'; }
+  }
+  if (btnToggleFacing) {
+    btnToggleFacing.style.display = (value === 'webcam' && !isStreamingRequested) ? 'inline-flex' : 'none';
   }
 }
 
@@ -531,6 +556,52 @@ if (cameraResolutionSelect) {
       } else if (sourceSelect.value === 'screen') {
         await applyScreenResolutionChange();
       }
+    }
+  });
+}
+
+if (audioToggle) {
+  audioToggle.addEventListener('change', async () => {
+    if (!isStreamingActive()) {
+      return;
+    }
+    if (!audioToggle.checked) {
+      // Only stop the track: removing it from the stream would break a recording that is running on it.
+      cameraManager.currentStream.getAudioTracks().forEach((track) => track.stop());
+      logDiagnostic('[AUDIO] Sound switched off for all viewers.', 'INFO');
+      return;
+    }
+    if (sourceSelect && sourceSelect.value !== 'webcam') {
+      // Capturing the screen again would reopen the browser's screen picker.
+      showInfo('Sound is added the next time you share the screen.', 5000);
+      return;
+    }
+
+    const generation = sessionGeneration;
+    audioToggle.disabled = true;
+    try {
+      await applyDynamicSourceChange();
+      if (!isCurrentSession(generation)) {
+        return;
+      }
+      const hasLiveAudio = Boolean(cameraManager.currentStream) &&
+        cameraManager.currentStream.getAudioTracks().some((track) => track.readyState === 'live');
+      if (!hasLiveAudio) {
+        audioToggle.checked = false;
+        clearInfo();
+        showError('The microphone could not be opened. Allow microphone access in the browser and try again.');
+        return;
+      }
+      // replaceTrack() covers viewers that already receive sound; the others need a new offer with an audio line.
+      for (const [viewerId, peer] of Array.from(viewerPeers.entries())) {
+        const hasAudioSender = peer.peerConnection &&
+          peer.peerConnection.getSenders().some((candidate) => candidate.track && candidate.track.kind === 'audio');
+        if (!hasAudioSender) {
+          await initiateWebRtcConnectionForViewer(viewerId);
+        }
+      }
+    } finally {
+      audioToggle.disabled = false;
     }
   });
 }
@@ -1018,6 +1089,13 @@ function updateControlUIState(data = {}) {
     return;
   }
 
+  // The Control PIN and the permanent password only exist while this page is the sender of a room.
+  for (const button of [btnCopyControlPin, btnRegenControlPin, btnOpenPasswordModal]) {
+    if (button) {
+      button.disabled = !hasJoinedRoom;
+    }
+  }
+
   const isEnabled = controlToggle.checked;
   if (!isEnabled) {
     if (controlDetailsPanel) {
@@ -1041,7 +1119,14 @@ function updateControlUIState(data = {}) {
     controlPinDisplay.value = data.sessionPin;
   }
 
-  if (data.hasController) {
+  if (!hasJoinedRoom) {
+    controlStatusBadge.textContent = 'Starts with the stream';
+    controlStatusBadge.style.background = 'rgba(255, 255, 255, 0.1)';
+    controlStatusBadge.style.color = 'var(--text-muted)';
+    if (btnRevokeControl) {
+      btnRevokeControl.style.display = 'none';
+    }
+  } else if (data.hasController) {
     if (data.inGrace) {
       controlStatusBadge.textContent = 'Reconnecting (Grace 60s)';
       controlStatusBadge.style.background = 'rgba(245, 158, 11, 0.2)';
@@ -1067,6 +1152,21 @@ function updateControlUIState(data = {}) {
   probeControlHelper(false);
 }
 
+// While live, control requests must name the room that is streamed, whatever the input fields say.
+function getControlRoomId() {
+  if (isStreamingRequested && activeRoomId) {
+    return activeRoomId;
+  }
+  return roomIdInput ? roomIdInput.value.trim() : (activeRoomId || currentRoomId);
+}
+
+function getControlAccessPin() {
+  if (isStreamingRequested && activePin) {
+    return activePin;
+  }
+  return accessPinInput ? accessPinInput.value.trim() : (activePin || '123456');
+}
+
 /**
  * @param {boolean} enabled
  * @param {Object} [options]
@@ -1074,8 +1174,8 @@ function updateControlUIState(data = {}) {
  */
 function requestControlEnable(enabled, { keepSessionPin = false } = {}) {
   const s = ensureSocket();
-  const roomId = roomIdInput ? roomIdInput.value.trim() : (activeRoomId || currentRoomId);
-  const pin = accessPinInput ? accessPinInput.value.trim() : (activePin || '123456');
+  const roomId = getControlRoomId();
+  const pin = getControlAccessPin();
 
   if (enabled) {
     probeControlHelper(true);
@@ -1301,8 +1401,8 @@ function buildIceUrlsForHelper(iceServers) {
   if (btnRegenControlPin) {
     btnRegenControlPin.addEventListener('click', () => {
       const s = ensureSocket();
-      const roomId = roomIdInput ? roomIdInput.value.trim() : (activeRoomId || currentRoomId);
-      const pin = accessPinInput ? accessPinInput.value.trim() : (activePin || '123456');
+      const roomId = getControlRoomId();
+      const pin = getControlAccessPin();
       if (!roomId) {
         return;
       }
@@ -1310,8 +1410,9 @@ function buildIceUrlsForHelper(iceServers) {
         s.emit('control:pin:regenerate', { roomId, pin }, (res) => {
           if (res && res.success && res.sessionPin && controlPinDisplay) {
             controlPinDisplay.value = res.sessionPin;
-            showInfo('Generated new Session Control PIN');
-            setTimeout(clearInfo, 2500);
+            showInfo('Created a new Control PIN.', 2500);
+          } else {
+            showError(res && res.error ? res.error : 'Could not create a new Control PIN.');
           }
         });
       };
@@ -1329,8 +1430,7 @@ function buildIceUrlsForHelper(iceServers) {
       if (pin && pin !== '------') {
         const ok = await copyTextToClipboard(pin, btnCopyControlPin, '✓ Copied!');
         if (ok) {
-          showInfo('Copied Session PIN to clipboard!');
-          setTimeout(clearInfo, 2500);
+          showInfo('Copied the Control PIN to the clipboard.', 2500);
         }
       }
     });
@@ -1339,17 +1439,18 @@ function buildIceUrlsForHelper(iceServers) {
   if (btnRevokeControl) {
     btnRevokeControl.addEventListener('click', () => {
       const s = ensureSocket();
-      const roomId = roomIdInput ? roomIdInput.value.trim() : (activeRoomId || currentRoomId);
-      const pin = accessPinInput ? accessPinInput.value.trim() : (activePin || '123456');
+      const roomId = getControlRoomId();
+      const pin = getControlAccessPin();
       if (!roomId) {
         return;
       }
       const doEmit = () => {
         s.emit('control:revoke', { roomId, pin }, (res) => {
           if (res && res.success) {
-            showInfo('Revoked controller access.');
-            setTimeout(clearInfo, 2500);
+            showInfo(res.revoked === false ? 'No viewer was in control.' : 'Revoked controller access.', 2500);
             updateControlUIState({ hasController: false });
+          } else {
+            showError(res && res.error ? res.error : 'Could not revoke remote control.');
           }
         });
       };
@@ -1362,6 +1463,25 @@ function buildIceUrlsForHelper(iceServers) {
   }
 
   // Password Modal
+  const showPermanentPasswordState = () => {
+    const s = ensureSocket();
+    if (!s || !s.connected) {
+      return;
+    }
+    s.emit('control:password:has', (res) => {
+      if (!res) {
+        return;
+      }
+      if (btnClearPassword) {
+        btnClearPassword.disabled = !res.hasPassword;
+      }
+      // A text that is already there answers something the user did meanwhile (saving, a validation error).
+      if (passwordModalStatus && !passwordModalStatus.textContent) {
+        passwordModalStatus.textContent = res.hasPassword ? 'A permanent password is set.' : 'No permanent password is set.';
+      }
+    });
+  };
+
   if (btnOpenPasswordModal && passwordModal) {
     btnOpenPasswordModal.addEventListener('click', () => {
       if (permPasswordInput) {
@@ -1372,15 +1492,15 @@ function buildIceUrlsForHelper(iceServers) {
       }
       if (passwordModalStatus) {
         passwordModalStatus.textContent = '';
+        passwordModalStatus.style.color = 'var(--text-muted)';
       }
-      passwordModal.style.display = 'flex';
+      openModal(passwordModal, permPasswordInput);
+      showPermanentPasswordState();
     });
   }
 
   const closePassModal = () => {
-    if (passwordModal) {
-      passwordModal.style.display = 'none';
-    }
+    closeModal(passwordModal);
   };
 
   if (btnClosePasswordModal) {
@@ -1402,6 +1522,24 @@ function buildIceUrlsForHelper(iceServers) {
     }
   });
 
+  const submitPasswordOnEnter = (e) => {
+    if (e.key !== 'Enter' || !btnSavePassword) {
+      return;
+    }
+    e.preventDefault();
+    if (e.target === permPasswordInput && permPasswordConfirm && !permPasswordConfirm.value) {
+      permPasswordConfirm.focus();
+      return;
+    }
+    btnSavePassword.click();
+  };
+  if (permPasswordInput) {
+    permPasswordInput.addEventListener('keydown', submitPasswordOnEnter);
+  }
+  if (permPasswordConfirm) {
+    permPasswordConfirm.addEventListener('keydown', submitPasswordOnEnter);
+  }
+
   if (btnSavePassword) {
     btnSavePassword.addEventListener('click', () => {
       const p1 = permPasswordInput ? permPasswordInput.value : '';
@@ -1422,7 +1560,7 @@ function buildIceUrlsForHelper(iceServers) {
       }
 
       const s = ensureSocket();
-      const pin = accessPinInput ? accessPinInput.value.trim() : (activePin || '123456');
+      const pin = getControlAccessPin();
       if (passwordModalStatus) {
         passwordModalStatus.textContent = 'Saving password...';
         passwordModalStatus.style.color = 'var(--text-muted)';
@@ -1430,8 +1568,7 @@ function buildIceUrlsForHelper(iceServers) {
       const doEmit = () => {
         s.emit('control:password:set', { password: p1, pin }, (res) => {
           if (res && res.success) {
-            showInfo('Permanent control password saved.');
-            setTimeout(clearInfo, 2500);
+            showInfo('Permanent control password saved.', 2500);
             closePassModal();
           } else {
             if (passwordModalStatus) {
@@ -1452,13 +1589,15 @@ function buildIceUrlsForHelper(iceServers) {
   if (btnClearPassword) {
     btnClearPassword.addEventListener('click', () => {
       const s = ensureSocket();
-      const pin = accessPinInput ? accessPinInput.value.trim() : (activePin || '123456');
+      const pin = getControlAccessPin();
       const doEmit = () => {
         s.emit('control:password:clear', { pin }, (res) => {
           if (res && res.success) {
-            showInfo('Permanent control password cleared.');
-            setTimeout(clearInfo, 2500);
+            showInfo('Permanent control password cleared.', 2500);
             closePassModal();
+          } else if (passwordModalStatus) {
+            passwordModalStatus.textContent = res && res.error ? res.error : 'Failed to clear the password.';
+            passwordModalStatus.style.color = 'var(--accent-red)';
           }
         });
       };
@@ -1486,7 +1625,7 @@ const localViewerLinkInput = document.getElementById('localViewerLinkInput');
 const btnCopyLocalLink = document.getElementById('btnCopyLocalLink');
 const tunnelQuotaWarning = document.getElementById('tunnelQuotaWarning');
 const btnToggleSetup = document.getElementById('btnToggleSetup');
-const setupFormBody = document.getElementById('setupFormBody');
+const sessionSetupCard = document.getElementById('sessionSetupCard');
 const btnHudFacing = document.getElementById('btnHudFacing');
 const btnHudTorch = document.getElementById('btnHudTorch');
 const btnHudSnapshot = document.getElementById('btnHudSnapshot');
@@ -1502,6 +1641,16 @@ if (mediaModeSelect) {
       tunnelQuotaWarning.style.display = isTunnelMode ? 'block' : 'none';
     }
   });
+}
+
+for (const tunnelSelect of [tunnelResolutionSelect, tunnelFpsSelect, tunnelQualitySelect]) {
+  if (tunnelSelect) {
+    tunnelSelect.addEventListener('change', () => {
+      if (tunnelInterval) {
+        startTunnelFrameLoop();
+      }
+    });
+  }
 }
 
 if (btnCopyPythonUrl) {
@@ -1540,11 +1689,19 @@ if (btnToggleQrPreview && qrDropdownMount) {
 
 setupPasswordToggle('btnTogglePin', 'accessPin');
 
-if (btnToggleSetup && setupFormBody) {
+// The collapsed card still shows its buttons (style.css), so Stop Streaming stays reachable.
+function setSetupCollapsed(isCollapsed) {
+  if (sessionSetupCard) {
+    sessionSetupCard.classList.toggle('setup-collapsed', isCollapsed);
+  }
+  if (btnToggleSetup) {
+    btnToggleSetup.textContent = isCollapsed ? 'Settings' : 'Collapse';
+  }
+}
+
+if (btnToggleSetup && sessionSetupCard) {
   btnToggleSetup.addEventListener('click', () => {
-    const isHidden = setupFormBody.style.display === 'none';
-    setupFormBody.style.display = isHidden ? 'block' : 'none';
-    btnToggleSetup.textContent = isHidden ? 'Collapse' : 'Settings';
+    setSetupCollapsed(!sessionSetupCard.classList.contains('setup-collapsed'));
   });
 }
 
@@ -1689,6 +1846,12 @@ if (btnHudFocus) {
     const ok = await cameraManager.applyFocusMode(newMode);
     if (ok) {
       logDiagnostic(`[HUD] Focus mode toggled to ${newMode === 'manual' ? 'Constant / Locked' : 'Continuous Auto-Focus'}.`, 'INFO');
+    } else {
+      if (focusModeSelect) {
+        focusModeSelect.value = currentMode;
+      }
+      updateFocusUI();
+      showToast('This camera cannot lock focus.', 'warn');
     }
   });
 }
@@ -1733,10 +1896,15 @@ if (btnHudGrid) {
 
 if (btnHudBatterySaver && oledSaverOverlay) {
   btnHudBatterySaver.addEventListener('click', () => {
-    oledSaverOverlay.classList.add('active');
+    oledSaverOverlay.classList.toggle('active');
   });
   oledSaverOverlay.addEventListener('click', () => {
     oledSaverOverlay.classList.remove('active');
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      oledSaverOverlay.classList.remove('active');
+    }
   });
 }
 
@@ -1774,8 +1942,9 @@ if (btnHudRecord && localVideo) {
 if (btnHudSnapshot) {
   btnHudSnapshot.addEventListener('click', () => {
     if (localVideo && localVideo.readyState >= 2) {
-      captureFrameSnapshot(localVideo, 'sender-stream-snapshot');
-      logDiagnostic('[HUD] Captured stream snapshot image.', 'INFO');
+      if (captureFrameSnapshot(localVideo, 'sender-stream-snapshot')) {
+        logDiagnostic('[HUD] Captured stream snapshot image.', 'INFO');
+      }
     }
   });
 }
@@ -1825,12 +1994,19 @@ if (btnHudTorch) {
   });
 }
 
+// Some webcams report zoom as a percentage (100-500); the label then shows it relative to the smallest value.
+let zoomBase = 1;
+
+function updateZoomLabel(value) {
+  if (zoomValText) {
+    zoomValText.textContent = `${(value / zoomBase).toFixed(1)}x`;
+  }
+}
+
 if (zoomSlider) {
   zoomSlider.addEventListener('input', async () => {
     const val = parseFloat(zoomSlider.value);
-    if (zoomValText) {
-      zoomValText.textContent = `${val.toFixed(1)}x`;
-    }
+    updateZoomLabel(val);
     await cameraManager.applyZoom(val);
   });
 }
@@ -1847,9 +2023,12 @@ function updateHardwareCapabilitiesUI() {
     return;
   }
   if (btnHudFacing) btnHudFacing.style.display = 'inline-flex';
-  if (btnHudFocus) btnHudFocus.style.display = 'inline-flex';
 
   const caps = cameraManager.getCapabilities();
+  if (btnHudFocus) {
+    const canSetFocusMode = Boolean(caps && Array.isArray(caps.focusMode) && caps.focusMode.length > 0);
+    btnHudFocus.style.display = canSetFocusMode ? 'inline-flex' : 'none';
+  }
   if (!caps) {
     if (btnHudTorch) btnHudTorch.style.display = 'none';
     if (zoomControlBar) zoomControlBar.classList.remove('active');
@@ -1862,11 +2041,17 @@ function updateHardwareCapabilitiesUI() {
   }
   if (caps.zoom && zoomControlBar && zoomSlider) {
     zoomControlBar.classList.add('active');
-    zoomSlider.min = caps.zoom.min || 1;
-    zoomSlider.max = caps.zoom.max || 5;
+    const minZoom = caps.zoom.min || 1;
+    const maxZoom = caps.zoom.max || 5;
+    zoomSlider.min = minZoom;
+    zoomSlider.max = maxZoom;
     zoomSlider.step = caps.zoom.step || 0.1;
-    zoomSlider.value = 1;
-    if (zoomValText) zoomValText.textContent = '1.0x';
+    zoomBase = minZoom >= 10 ? minZoom : 1;
+    const zoomTrack = cameraManager.currentStream.getVideoTracks()[0];
+    const activeZoom = zoomTrack.getSettings ? zoomTrack.getSettings().zoom : undefined;
+    const startZoom = Number.isFinite(activeZoom) ? activeZoom : Math.min(Math.max(1, minZoom), maxZoom);
+    zoomSlider.value = startZoom;
+    updateZoomLabel(startZoom);
   } else if (zoomControlBar) {
     zoomControlBar.classList.remove('active');
   }
@@ -1894,19 +2079,20 @@ if (btnSharePreLink) {
     const url = buildShareUrl('/viewer', {
       roomId: roomIdInput?.value || '',
       pin: accessPinInput?.value || '',
+      mode: mediaModeSelect?.value,
       autostart: true
     });
     copyTextToClipboard(url, btnSharePreLink, '✓ Link Copied!');
   });
 }
 
+const DefaultRoomId = '123';
+const RandomRoomIdLength = 6;
+
 function generateRandomRoomId() {
   const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
-  let result = '123';
-  // for (let i = 0; i < 6; i++) {
-  //   result += chars.charAt(Math.floor(Math.random() * chars.length));
-  // }
-  return result;
+  const randomBytes = crypto.getRandomValues(new Uint8Array(RandomRoomIdLength));
+  return Array.from(randomBytes, (byte) => chars[byte % chars.length]).join('');
 }
 
 if (btnGenRoom) {
@@ -1921,6 +2107,7 @@ async function populateCameraDevices() {
   try {
     const devices = await cameraManager.enumerateCameras();
     if (devices.length > 0) {
+      const selectedDeviceId = cameraSelect.value;
       cameraSelect.innerHTML = '<option value="">Default (Auto / Facing)</option>';
       devices.forEach((device, index) => {
         const option = document.createElement('option');
@@ -1928,6 +2115,9 @@ async function populateCameraDevices() {
         option.textContent = device.label || `Camera ${index + 1}`;
         cameraSelect.appendChild(option);
       });
+      if (devices.some((device) => device.deviceId === selectedDeviceId)) {
+        cameraSelect.value = selectedDeviceId;
+      }
     }
   } catch (err) {
     logDiagnostic(`Could not enumerate devices: ${err.message}`);
@@ -1988,11 +2178,24 @@ function cleanupSourceVideoElement() {
   }
 }
 
+// The running source element is only released once the new one plays, so a file or URL that fails keeps the old picture.
+function releaseFailedSourceElement(video) {
+  video.onerror = null;
+  if (video.src.startsWith('blob:')) {
+    URL.revokeObjectURL(video.src);
+  }
+  video.removeAttribute('src');
+  video.load();
+}
+
 // Helper to obtain stream from a local video file
 async function getLocalFileStream(file) {
-  cleanupSourceVideoElement();
   return new Promise((resolve, reject) => {
     const video = document.createElement('video');
+    const fail = (err) => {
+      releaseFailedSourceElement(video);
+      reject(err);
+    };
     video.src = URL.createObjectURL(file);
     video.muted = true;
     video.playsInline = true;
@@ -2001,25 +2204,29 @@ async function getLocalFileStream(file) {
       video.width = video.videoWidth;
       video.height = video.videoHeight;
       video.play().then(() => {
-        currentSourceVideoElement = video;
         const captureFn = video.captureStream || video.mozCaptureStream;
         if (!captureFn) {
-          reject(new Error('captureStream() is not supported in this browser.'));
+          fail(new Error('captureStream() is not supported in this browser.'));
           return;
         }
+        cleanupSourceVideoElement();
+        currentSourceVideoElement = video;
         const stream = captureFn.call(video);
         resolve(stream);
-      }).catch(reject);
+      }).catch(fail);
     };
-    video.onerror = () => reject(new Error('Failed to load local video file.'));
+    video.onerror = () => fail(new Error('Failed to load local video file.'));
   });
 }
 
 // Helper to obtain stream from a remote video URL
 async function getRemoteUrlStream(url) {
-  cleanupSourceVideoElement();
   return new Promise((resolve, reject) => {
     const video = document.createElement('video');
+    const fail = (err) => {
+      releaseFailedSourceElement(video);
+      reject(err);
+    };
     video.src = url;
     video.crossOrigin = 'anonymous';
     video.muted = true;
@@ -2027,17 +2234,18 @@ async function getRemoteUrlStream(url) {
     video.loop = true;
     video.onloadedmetadata = () => {
       video.play().then(() => {
-        currentSourceVideoElement = video;
         const captureFn = video.captureStream || video.mozCaptureStream;
         if (!captureFn) {
-          reject(new Error('captureStream() is not supported in this browser.'));
+          fail(new Error('captureStream() is not supported in this browser.'));
           return;
         }
+        cleanupSourceVideoElement();
+        currentSourceVideoElement = video;
         const stream = captureFn.call(video);
         resolve(stream);
-      }).catch(reject);
+      }).catch(fail);
     };
-    video.onerror = () => reject(new Error('Failed to load remote video URL.'));
+    video.onerror = () => fail(new Error('Failed to load remote video URL.'));
   });
 }
 
@@ -2061,11 +2269,18 @@ async function applyScreenResolutionChange() {
     if (socket) {
       socket.emit('stream:state', { state: 'source-changed' });
     }
-    showInfo(`Screen resolution adjusted to ${resChoice} (aspect preserved).`);
-    setTimeout(clearInfo, 2500);
+    showInfo(`Screen resolution adjusted to ${resChoice} (aspect preserved).`, 2500);
   } else {
     await applyDynamicSourceChange();
   }
+}
+
+// The box can be unticked while the camera or the screen picker is still opening.
+function stopAudioIfUnticked(stream) {
+  if (audioToggle && !audioToggle.checked) {
+    stream.getAudioTracks().forEach((track) => track.stop());
+  }
+  return stream;
 }
 
 async function obtainStreamForCurrentSource() {
@@ -2085,19 +2300,17 @@ async function obtainStreamForCurrentSource() {
       targetWidth = 854;
       targetHeight = 480;
     }
-    const audioToggle = document.getElementById('audioToggle');
     const withAudio = Boolean(audioToggle && audioToggle.checked);
     logDiagnostic(`Requesting camera capture (mode: ${resChoice}, audio: ${withAudio})...`, 'INFO');
-    return await cameraManager.startCapture({
+    return stopAudioIfUnticked(await cameraManager.startCapture({
       deviceId: selectedDeviceId,
       width: targetWidth,
       height: targetHeight,
       frameRate: 30,
       withAudio
-    });
+    }));
   } else if (sourceChoice === 'screen') {
     const resChoice = cameraResolutionSelect ? cameraResolutionSelect.value : 'max';
-    const audioToggle = document.getElementById('audioToggle');
     const withAudio = Boolean(audioToggle && audioToggle.checked);
     const hideCursor = Boolean(screenCursorToggle && screenCursorToggle.checked);
     const cursorConstraint = hideCursor ? 'never' : 'always';
@@ -2108,6 +2321,7 @@ async function obtainStreamForCurrentSource() {
       withAudio,
       cursor: cursorConstraint
     });
+    stopAudioIfUnticked(stream);
     const videoTrack = stream.getVideoTracks()[0];
     if (videoTrack) {
       const effectiveCursor = CameraManager.getEffectiveCursorSetting(videoTrack);
@@ -2131,8 +2345,7 @@ async function obtainStreamForCurrentSource() {
         logDiagnostic('[SCREEN] Screen sharing stopped via browser UI.', 'WARN');
         if (isStreamingActive()) {
           stopSession();
-          showInfo('Screen sharing was ended.');
-          setTimeout(clearInfo, 3000);
+          showInfo('Screen sharing was ended.', 3000);
         }
       });
     }
@@ -2166,7 +2379,10 @@ async function recoverCaptureAfterFailedSwitch() {
   logDiagnostic('[RECOVERY] The requested camera could not be opened; restoring the default camera so the stream keeps running.', 'WARN');
   const generation = sessionGeneration;
   try {
-    const stream = await cameraManager.startCapture({ width: 1280, height: 720, frameRate: 30, withAudio: false });
+    const stream = await cameraManager.startCapture({ deviceId: null, width: 1280, height: 720, frameRate: 30, withAudio: false });
+    if (cameraSelect) {
+      cameraSelect.value = '';
+    }
     if (!isCurrentSession(generation)) {
       discardStaleStream(stream);
       return;
@@ -2183,7 +2399,11 @@ async function recoverCaptureAfterFailedSwitch() {
         }
       }
     }
-    showInfo('The requested camera is unavailable; using the default camera instead.');
+    const lostSound = Boolean(audioToggle && audioToggle.checked);
+    if (lostSound) {
+      audioToggle.checked = false; // the default camera is reopened without the microphone
+    }
+    showInfo(`The requested camera is unavailable; using the default camera instead${lostSound ? ', without sound' : ''}.`, 5000);
   } catch (err) {
     showError(`Could not restore a camera: ${err.message}`);
     logDiagnostic(`[RECOVERY] Restoring the default camera failed: ${err.message}`, 'ERROR');
@@ -2303,7 +2523,7 @@ async function applyDynamicSourceChange() {
       socket.emit('stream:state', { state: 'source-changed' });
     }
 
-    showInfo(`Stream source changed to ${sourceChoice}.`);
+    showInfo(`Stream source changed to ${sourceChoice}.`, 2500);
   } catch (err) {
     if (generation !== sessionGeneration) {
       return; // stopped while switching: stopSession() already reset the page
@@ -2312,6 +2532,7 @@ async function applyDynamicSourceChange() {
       sourceSelect.value = lastSuccessfulSource;
       updateSourceInputsVisibility();
     }
+    clearInfo();
     showError(`Failed to switch source: ${err.message}`);
     logDiagnostic(`Source switch failed: ${err.message}`, 'ERROR');
     // starting a capture stops the previous one first, so a failed switch can leave viewers with a frozen picture
@@ -2322,6 +2543,15 @@ async function applyDynamicSourceChange() {
     }
   } finally {
     isSwitchingSource = false;
+  }
+}
+
+// Room, PIN and transport mode belong to the running session; a change would only take effect after Stop.
+function setSessionFieldsLocked(isLocked) {
+  for (const field of [roomIdInput, accessPinInput, btnGenRoom, mediaModeSelect]) {
+    if (field) {
+      field.disabled = isLocked;
+    }
   }
 }
 
@@ -2342,6 +2572,7 @@ async function startSession() {
     return;
   }
 
+  setSessionFieldsLocked(true);
   isStreamingRequested = true;
   sessionGeneration += 1;
   const generation = sessionGeneration;
@@ -2461,10 +2692,7 @@ if (viewerPeers.size > 0) {
 
     if (btnToggleSetup) {
       btnToggleSetup.style.display = 'inline-flex';
-      if (window.innerWidth <= 768 && setupFormBody) {
-        setupFormBody.style.display = 'none';
-        btnToggleSetup.textContent = 'Settings';
-      }
+      setSetupCollapsed(window.innerWidth <= 768);
     }
 
     // Once permission is granted, populate detailed device labels if available
@@ -2481,15 +2709,17 @@ if (viewerPeers.size > 0) {
     // room as a sender with no media (viewers saw a black stream).
     isStreamingRequested = false;
     updateStatus('error', 'Camera Error');
+    if (sourceSelect && sourceSelect.value !== 'webcam') {
+      updateStatus('error', 'Could not start');
+    }
+    setSessionFieldsLocked(false);
     showError(err.message);
     logDiagnostic(`Camera capture failed: ${err.message}`, 'ERROR');
     const senderVideoHudCatch = document.getElementById('senderVideoHud');
     if (senderVideoHudCatch) {
       senderVideoHudCatch.style.display = 'none';
     }
-    if (btnToggleFacing) {
-      btnToggleFacing.style.display = 'inline-flex';
-    }
+    updateSourceInputsVisibility();
     btnStart.disabled = false;
     btnStart.textContent = 'Start Streaming';
     btnStart.style.display = 'inline-flex';
@@ -2540,25 +2770,13 @@ if (viewerPeers.size > 0) {
     getChatManager().setRoom(roomId, role);
     broadcastBatteryToViewers();
 
-    // Display Share Card with credentials and 1-click access link for Viewer
-    updateViewerShareCard(roomId, pin);
-
-    showLocalViewerLink(roomId);
+    showSharePanels(roomId, pin);
 
     if (controlToggle && controlToggle.checked) {
       probeControlHelper(true);
       requestControlEnable(true);
     }
-
-    // Display Direct Python Stream Link
-    const streamUrl = `${window.location.origin}/stream/${roomId}?pin=${encodeURIComponent(pin)}`;
-    if (pythonStreamUrl) {
-      pythonStreamUrl.value = streamUrl;
-    }
-    if (pythonLinkCard) {
-      pythonLinkCard.style.display = 'block';
-    }
-    logDiagnostic(`Python stream available at: ${streamUrl} (frames are uploaded only while a client is connected to it)`);
+    updateControlUIState(response.controlState);
 
     if (currentMediaMode === 'tunnel-relay') {
       logDiagnostic('Operating in Mode B: Experimental zrok-tunneled binary video.');
@@ -2566,7 +2784,7 @@ if (viewerPeers.size > 0) {
         updateStatus('live', 'Live (zrok Tunnel Relay)');
         startTunnelFrameLoop();
       } else {
-        updateStatus('waiting', 'Waiting for Viewer (Tunnel Mode)...');
+        updateStatus('waiting', 'Waiting for viewers...');
         logDiagnostic('Waiting for viewer to connect in tunnel mode.');
       }
     } else {
@@ -2577,11 +2795,26 @@ if (viewerPeers.size > 0) {
           await initiateWebRtcConnectionForViewer(pId);
         }
       } else {
-        updateStatus('waiting', 'Waiting for Viewer / Python...');
+        updateStatus('waiting', 'Waiting for viewers...');
         logDiagnostic('Waiting for viewer or Python consumer to connect.');
       }
     }
   });
+}
+
+// Everything the owner hands out once the room is joined; also needed when only a retry of the first join succeeds.
+function showSharePanels(roomId, pin) {
+  updateViewerShareCard(roomId, pin);
+  showLocalViewerLink(roomId);
+
+  const streamUrl = `${window.location.origin}/stream/${roomId}?pin=${encodeURIComponent(pin)}`;
+  if (pythonStreamUrl) {
+    pythonStreamUrl.value = streamUrl;
+  }
+  if (pythonLinkCard) {
+    pythonLinkCard.style.display = 'block';
+  }
+  logDiagnostic(`Python stream available at: ${streamUrl} (frames are uploaded only while a client is connected to it)`);
 }
 
 async function rejoinRoomAsSender() {
@@ -2688,11 +2921,13 @@ async function rejoinRoomAsSender() {
       // The server forgets remote control when it notices the sender leaving; this page still shows it as switched on.
       requestControlEnable(true, { keepSessionPin: true });
     }
+    updateControlUIState(response.controlState);
+    clearError();
+    showSharePanels(activeRoomId, activePin);
     logDiagnostic(`[AutoReconnect] Successfully rejoined room "${activeRoomId}" as ${role} [mode: ${response.mediaMode}].`, 'INFO');
     getChatManager().setSocket(socket);
     getChatManager().setRoom(activeRoomId, role);
-    showInfo('✓ Stream reconnected to room');
-    setTimeout(clearInfo, 2500);
+    showInfo('✓ Stream reconnected to room', 2500);
 
     socket.emit('stream:state', { state: 'live' });
 
@@ -2701,7 +2936,7 @@ async function rejoinRoomAsSender() {
         updateStatus('live', 'Live (zrok Tunnel Relay)');
         startTunnelFrameLoop();
       } else {
-        updateStatus('waiting', 'Waiting for Viewer (Tunnel Mode)...');
+        updateStatus('waiting', 'Waiting for viewers...');
         logDiagnostic('Waiting for viewer to connect in tunnel mode.');
       }
     } else {
@@ -2712,7 +2947,7 @@ async function rejoinRoomAsSender() {
           await initiateWebRtcConnectionForViewer(pId);
         }
       } else {
-        updateStatus('waiting', 'Waiting for Viewer / Python...');
+        updateStatus('waiting', 'Waiting for viewers...');
         logDiagnostic('Waiting for viewer or Python consumer to connect.');
       }
     }
@@ -2787,7 +3022,8 @@ async function showLocalViewerLink(roomId) {
   if (!localOrigin || roomId !== currentRoomId) {
     return;
   }
-  const localViewerUrl = `${localOrigin}/viewer?room=${encodeURIComponent(roomId)}`;
+  const modeParam = currentMediaMode === 'tunnel-relay' ? '&mode=tunnel-relay' : '';
+  const localViewerUrl = `${localOrigin}/viewer?room=${encodeURIComponent(roomId)}${modeParam}`;
   localViewerLink.href = localViewerUrl;
   localViewerLink.textContent = localViewerUrl;
   if (localViewerLinkInput) {
@@ -2825,7 +3061,7 @@ function updateStreamingStatus() {
   } else if (total > 0) {
     updateStatus('connecting', `Connecting (${total} viewer${total > 1 ? 's' : ''})...`);
   } else {
-    updateStatus('waiting', 'Waiting for Viewers...');
+    updateStatus('waiting', 'Waiting for viewers...');
     setPathIndicator(null);
     lastLoggedPathKind = null;
   }
@@ -2903,7 +3139,7 @@ function createSenderPeerForViewer(viewerId, iceServers) {
         logDiagnostic('1. Router "AP / client isolation" (or a guest network) blocks phone-to-PC traffic.', 'WARN');
         logDiagnostic('2. Windows Firewall blocks inbound UDP for the viewer browser (Wi-Fi profile set to Public).', 'WARN');
         logDiagnostic('3. A VPN or virtual adapter on the PC hides the real LAN route.', 'WARN');
-        logDiagnostic('LAST RESORT: switch Media Transport Mode to "Fallback - Video through zrok" (Mode B). It works anywhere but consumes zrok quota.', 'INFO');
+        logDiagnostic('LAST RESORT: switch Transport Mode to "Fallback - Video through zrok" (Mode B). It works anywhere but consumes zrok quota.', 'INFO');
       }
     },
     onControlInput: (inputEvent) => {
@@ -3022,6 +3258,9 @@ function setupSocketListeners() {
       logDiagnostic(`[AutoReconnect] Socket connected while streaming active. Automatically rejoining room "${activeRoomId}"...`, 'INFO');
       rejoinRoomAsSender();
     }
+    if (!isStreamingRequested) {
+      updateStatus('stopped', 'Stopped');
+    }
   });
 
   socket.on('disconnect', (reason) => {
@@ -3073,11 +3312,17 @@ function setupSocketListeners() {
   });
 
   socket.on('room:participants', (payload) => {
+    if (!isStreamingRequested) {
+      return; // sent just before this page left the room
+    }
     const viewersCard = document.getElementById('viewersCard');
     const viewersRoster = document.getElementById('viewersRoster');
     const viewersCount = document.getElementById('viewersCount');
     const viewerCount = renderRoster(viewersRoster, payload, socket.id, 'sender');
     roomViewerCount = viewerCount;
+    if (currentMediaMode === 'tunnel-relay' && viewerCount > 0) {
+      updateVitals({ viewers: viewerCount });
+    }
     if (viewersCount) {
       viewersCount.textContent = String(viewerCount);
     }
@@ -3095,7 +3340,7 @@ function setupSocketListeners() {
     logDiagnostic(`[ROOM] Viewer joined (${joinedId}) [mode: ${data.mediaMode || currentMediaMode}].`, 'INFO');
     if (currentMediaMode === 'tunnel-relay') {
       updateStatus('live', 'Live (zrok Tunnel Relay)');
-      if (!tunnelInterval) {
+      if (!tunnelInterval || !statsInterval) {
         startTunnelFrameLoop();
       }
     } else {
@@ -3185,6 +3430,9 @@ function setupSocketListeners() {
   });
 
   socket.on('peer:left', (data) => {
+    if (!isStreamingRequested) {
+      return; // stopSession() has already cleaned up
+    }
     const leftId = data ? data.peerId : null;
     logDiagnostic(`[ROOM] Viewer ${leftId || ''} left the room.`, 'INFO');
 
@@ -3210,6 +3458,10 @@ function setupSocketListeners() {
       encoderEvaluatedViewers.clear();
     }
 
+    if (currentMediaMode === 'tunnel-relay' && roomViewerCount > 0) {
+      updateStatus('live', 'Live (zrok Tunnel Relay)');
+      return;
+    }
     updateStreamingStatus();
     if (viewerPeers.size === 0) {
       stopStatsPolling();
@@ -3224,8 +3476,7 @@ function setupSocketListeners() {
   socket.on('intercom:message', (data) => {
     logDiagnostic(`[INTERCOM] Received message from viewer: ${data.message}`, 'INFO');
     playIntercomChime();
-    showInfo(`🔔 Intercom chime from viewer!`);
-    setTimeout(clearInfo, 3500);
+    showInfo(`🔔 Intercom chime from viewer!`, 3500);
   });
 
   socket.on('control:controller-joined', (data) => {
@@ -3238,6 +3489,15 @@ function setupSocketListeners() {
       controllerId: data.controllerId,
       inGrace: false
     });
+    if (!data.reconnected) {
+      // Whoever sits at this PC must notice it and find Revoke Control at once.
+      showToast('A viewer now controls this PC.', 'info');
+      setSetupCollapsed(false);
+      const advancedSettingsSection = document.getElementById('advancedSettingsSection');
+      if (advancedSettingsSection) {
+        advancedSettingsSection.open = true;
+      }
+    }
     probeControlHelper(true);
   });
 
@@ -3553,7 +3813,7 @@ function startTunnelFrameLoop() {
       fps: Math.round(parseFloat(avgFps) || 0),
       resolution: (tunnelResolutionSelect && tunnelResolutionSelect.value !== 'native') ? tunnelResolutionSelect.value : (localVideo ? `${localVideo.videoWidth} × ${localVideo.videoHeight}` : null),
       path: 'tunnel-relay',
-      viewers: 1
+      viewers: viewerPeerCountForTunnel()
     });
   }, 4000);
 }
@@ -3567,6 +3827,7 @@ function stopTunnelFrameLoop() {
 }
 
 function stopSession() {
+  clearInfo();
   roomViewerCount = null;
   // Leaving the room ends the lease: the helper must stop streaming its clipboard.
   clipboardControllerOnline = false;
@@ -3602,16 +3863,11 @@ function stopSession() {
   if (senderVideoHudStop) {
     senderVideoHudStop.style.display = 'none';
   }
-  if (btnToggleFacing) {
-    btnToggleFacing.style.display = 'inline-flex';
-  }
-
-  if (setupFormBody) {
-    setupFormBody.style.display = 'block';
-  }
+  updateSourceInputsVisibility();
+  setSessionFieldsLocked(false);
+  setSetupCollapsed(false);
   if (btnToggleSetup) {
     btnToggleSetup.style.display = 'none';
-    btnToggleSetup.textContent = 'Collapse';
   }
   if (btnHudTorch) {
     btnHudTorch.style.display = 'none';
@@ -3646,13 +3902,22 @@ function stopSession() {
   viewerAbrState.clear();
   encoderEvaluatedViewers.clear();
 
+  activeControllerId = null;
+  if (controlPinDisplay) {
+    controlPinDisplay.value = '------';
+  }
+  updateControlUIState({ hasController: false });
+
   cleanupSourceVideoElement();
   cameraManager.stopCapture();
   if (localVideo && localVideo.srcObject) {
     localVideo.srcObject = null;
   }
   if (videoOverlay) {
-    videoOverlay.style.display = 'block';
+    videoOverlay.style.display = 'flex';
+  }
+  if (oledSaverOverlay) {
+    oledSaverOverlay.classList.remove('active');
   }
 
   wakeLockController.release().catch(() => {});
@@ -3797,10 +4062,26 @@ window.addEventListener('online', () => {
 
 if (btnToggleFacing) {
   btnToggleFacing.addEventListener('click', async () => {
+    if (cameraSelect) {
+      cameraSelect.value = ''; // a camera picked in the list would win over front/back
+    }
     const newFacing = cameraManager.toggleFacingMode();
     logDiagnostic(`Switched facing mode to ${newFacing}`);
     if (isStreamingActive() && (!sourceSelect || sourceSelect.value === 'webcam')) {
       await applyDynamicSourceChange();
+    } else if (!isStreamingRequested) {
+      showToast(newFacing === 'user' ? 'Front camera will be used' : 'Back camera will be used', 'info');
+    }
+  });
+}
+
+// Leaving through the header ends the stream for every viewer. Not done with beforeunload, which also fires for downloads.
+const headerLink = document.querySelector('.header-link');
+if (headerLink) {
+  headerLink.addEventListener('click', (e) => {
+    const opensElsewhere = e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey;
+    if (isStreamingRequested && !opensElsewhere && !window.confirm('Stop streaming and go to the start page?')) {
+      e.preventDefault();
     }
   });
 }
@@ -3832,9 +4113,9 @@ window.addEventListener('pageshow', (event) => {
 
 // Initialize default state
 setupDiagnosticsControls('btnCopyLogs', 'btnClearLogs', 'diagnosticsLog');
-setupCollapsibleDrawer('btnToggleDiagnostics', 'diagnosticsLog', '📋 Technical Vitals & Diagnostics ▼', '📋 Technical Vitals & Diagnostics ▲');
+setupCollapsibleDrawer('btnToggleDiagnostics', 'diagnosticsLog', 'Expand', 'Collapse');
 if (roomIdInput) {
-  roomIdInput.value = generateRandomRoomId();
+  roomIdInput.value = DefaultRoomId;
 }
 populateCameraDevices();
 fetchIceServers().catch(() => {});
@@ -3847,6 +4128,36 @@ if (btnOpenMdnsGuideFromCard && mdnsController) {
   });
 }
 
+// mdns-detector.js shows and hides this dialog. The focus handling is added in the capture phase, so it runs before that
+// and still sees which button opened the dialog.
+const mdnsGuidanceModal = document.getElementById('mdnsGuidanceModal');
+if (mdnsGuidanceModal) {
+  const openMdnsDialog = () => openModal(mdnsGuidanceModal, document.getElementById('btnModalCopyMdnsFlag'));
+  const closeMdnsDialog = () => closeModal(mdnsGuidanceModal);
+  for (const id of ['btnOpenMdnsGuide', 'btnOpenMdnsGuideFromCard']) {
+    const button = document.getElementById(id);
+    if (button) {
+      button.addEventListener('click', openMdnsDialog, true);
+    }
+  }
+  for (const id of ['btnCloseMdnsModal', 'btnCancelMdnsModal']) {
+    const button = document.getElementById(id);
+    if (button) {
+      button.addEventListener('click', closeMdnsDialog, true);
+    }
+  }
+  mdnsGuidanceModal.addEventListener('click', (e) => {
+    if (e.target === mdnsGuidanceModal) {
+      closeMdnsDialog();
+    }
+  }, true);
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && mdnsGuidanceModal.style.display === 'flex') {
+      closeMdnsDialog();
+    }
+  }, true);
+}
+
 // URL query parameters parsing for auto-connect & prefilling
 const streamParams = parseUrlStreamParams();
 if (streamParams.roomId && roomIdInput) {
@@ -3857,6 +4168,10 @@ if (streamParams.pin && accessPinInput) {
 }
 if (streamParams.mode && mediaModeSelect) {
   mediaModeSelect.value = streamParams.mode;
+  if (!mediaModeSelect.value) {
+    mediaModeSelect.value = 'webrtc'; // unknown mode in the address
+  }
+  mediaModeSelect.dispatchEvent(new window.Event('change')); // shows the tunnel settings and the quota warning
 }
 if (streamParams.autostart) {
   logDiagnostic(`[AutoStart] Autostart query parameter detected. Launching capture for room "${streamParams.roomId}"...`, 'INFO');
@@ -3869,7 +4184,39 @@ ensureSocket();
 logDiagnostic('Sender client ready. Click "Start Streaming" to begin.');
 
 
-function updateViewerShareCard(targetRoomId, targetPin) {
+// The PC that runs the server opens this page on localhost, an address no other device can open.
+function isLoopbackPage() {
+  const host = window.location.hostname.toLowerCase();
+  return host === 'localhost' || host === '[::1]' || host.endsWith('.localhost') || /^127\./.test(host);
+}
+
+let cachedLanOrigin = null;
+
+/**
+ * @returns {Promise<string|null>} address of this server for other devices, null when only this PC can reach it
+ */
+async function fetchShareOrigin() {
+  if (!isLoopbackPage()) {
+    return window.location.origin;
+  }
+  if (!cachedLanOrigin) {
+    try {
+      const res = await fetch('/api/lan-info');
+      const data = res.ok ? await res.json() : null;
+      cachedLanOrigin = (data && data.lanUrl) || null;
+    } catch (err) {
+      logDiagnostic(`Could not read the LAN address for the share link: ${err.message}`, 'WARN');
+    }
+  }
+  return cachedLanOrigin;
+}
+
+async function updateViewerShareCard(targetRoomId, targetPin) {
+  const shareOrigin = await fetchShareOrigin();
+  if (!isStreamingRequested || targetRoomId !== currentRoomId) {
+    return; // stopped or restarted meanwhile: the card must not come back
+  }
+
   const shareRoomCode = document.getElementById('shareRoomCode');
   const sharePinCode = document.getElementById('sharePinCode');
   const chkIncludePin = document.getElementById('chkIncludePinInLink');
@@ -3882,16 +4229,26 @@ function updateViewerShareCard(targetRoomId, targetPin) {
     sharePinCode.textContent = targetPin || '123456';
   }
 
+  const shareQrDesc = document.getElementById('shareQrDesc');
+  if (shareQrDesc) {
+    shareQrDesc.textContent = shareOrigin
+      ? 'Share this link or QR code to open the viewer live:'
+      : 'This PC has no address that other devices can open. The link works only on this PC:';
+  }
+
   const includePin = chkIncludePin ? chkIncludePin.checked : true;
-  let viewerUrl = '';
+  const viewerUrl = buildShareUrl(`${shareOrigin || window.location.origin}/viewer`, {
+    roomId: targetRoomId,
+    pin: includePin ? targetPin : '',
+    mode: currentMediaMode,
+    autostart: includePin
+  });
   if (includePin) {
-    viewerUrl = `${window.location.origin}/viewer?room=${encodeURIComponent(targetRoomId)}&pin=${encodeURIComponent(targetPin || '')}&autostart=1`;
     if (shareLinkModeLabel) {
       shareLinkModeLabel.textContent = 'Auto-joins directly';
       shareLinkModeLabel.style.color = 'var(--accent-emerald)';
     }
   } else {
-    viewerUrl = `${window.location.origin}/viewer?room=${encodeURIComponent(targetRoomId)}`;
     if (shareLinkModeLabel) {
       shareLinkModeLabel.textContent = 'Room only — send PIN separately';
       shareLinkModeLabel.style.color = 'var(--accent-amber)';
@@ -3906,7 +4263,7 @@ function updateViewerShareCard(targetRoomId, targetPin) {
     viewerQrLinkInput.value = viewerUrl;
   }
   if (shareQrCard) {
-    shareQrCard.style.display = 'flex';
+    shareQrCard.style.display = 'block';
   }
 
   fetch(`/api/qr?text=${encodeURIComponent(viewerUrl)}`)
@@ -3958,6 +4315,4 @@ const initSenderVideoHud = document.getElementById('senderVideoHud');
 if (initSenderVideoHud) {
   initSenderVideoHud.style.display = 'none';
 }
-if (btnToggleFacing) {
-  btnToggleFacing.style.display = 'inline-flex';
-}
+updateSourceInputsVisibility();

@@ -44,6 +44,7 @@ export class ZoomController {
     this.initialTouchY2 = 0;
     this.activeTouchCount = 0;
     this.ignoreNextClick = false;
+    this.mousePan = null; // { pointerId, x, y } while the left button drags the zoomed picture
 
     // Additional external transform string (e.g., from StreamTransformController)
     this.externalTransform = '';
@@ -230,7 +231,7 @@ export class ZoomController {
       if (!target || typeof target.closest !== 'function') {
         return false;
       }
-      return Boolean(target.closest('button, input, select, textarea, a, .video-hud, .floating-zoom-controls, .video-overlay-msg, #mobileControlToolbar, .control-bottom-sheet, #mobileModifierBar'));
+      return Boolean(target.closest('button, input, select, textarea, a, .video-hud, .floating-zoom-controls, .video-overlay-msg, #mobileControlToolbar, .control-bottom-sheet, #mobileModifierBar, .modal-overlay, #chatDrawer, #chatBackdrop'));
     };
 
     // Suppress Safari proprietary viewport zoom gestures on the media viewport
@@ -370,6 +371,52 @@ export class ZoomController {
 
     this.containerElement.addEventListener('touchend', endTouchHandler, { passive: true });
     this.containerElement.addEventListener('touchcancel', endTouchHandler, { passive: true });
+
+    this._bindMousePan(isInteractiveTarget);
+  }
+
+  /**
+   * Drag the zoomed picture with the left mouse button. While controlling, the mouse belongs to the remote PC.
+   * @private
+   * @param {Function} isInteractiveTarget
+   */
+  _bindMousePan(isInteractiveTarget) {
+    const canPan = (e) => {
+      const isControlling = (typeof this.isControlActive === 'function' && this.isControlActive());
+      return e.pointerType === 'mouse' && this.scale > 1.0 && !isControlling && !isInteractiveTarget(e.target);
+    };
+
+    this.containerElement.addEventListener('pointerdown', (e) => {
+      if (e.button === 0 && canPan(e)) {
+        this.mousePan = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+        this.containerElement.style.cursor = 'grabbing';
+      }
+    });
+
+    this.containerElement.addEventListener('pointermove', (e) => {
+      if (!this.mousePan || this.mousePan.pointerId !== e.pointerId) {
+        this.containerElement.style.cursor = canPan(e) ? 'grab' : '';
+        return;
+      }
+      if (!this.containerElement.hasPointerCapture(e.pointerId)) {
+        // Captured only once the pointer moves, so a plain click still reaches the video element.
+        this.containerElement.setPointerCapture(e.pointerId);
+      }
+      const deltaX = e.clientX - this.mousePan.x;
+      const deltaY = e.clientY - this.mousePan.y;
+      this.mousePan.x = e.clientX;
+      this.mousePan.y = e.clientY;
+      this.panBy(deltaX, deltaY);
+    });
+
+    const endMousePan = (e) => {
+      if (this.mousePan && this.mousePan.pointerId === e.pointerId) {
+        this.mousePan = null;
+        this.containerElement.style.cursor = canPan(e) ? 'grab' : '';
+      }
+    };
+    this.containerElement.addEventListener('pointerup', endMousePan);
+    this.containerElement.addEventListener('pointercancel', endMousePan);
   }
 
   /**

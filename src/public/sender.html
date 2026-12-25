@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sender - LAN Camera Streaming</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <link rel="icon" type="image/png" href="/favicon.png">
@@ -18,7 +18,7 @@
         <span class="brand-title">LAN Camera <span class="brand-sub">Sender</span> <span class="brand-version" id="appVersionBadge"></span></span>
       </div>
       <div class="header-status">
-        <span id="statusBadge" class="status-badge status-stopped">
+        <span id="statusBadge" class="status-badge status-stopped" role="status">
           <span class="status-indicator"></span>
           <span id="statusText">Stopped</span>
         </span>
@@ -61,21 +61,21 @@
           <div id="oledSaverOverlay" class="oled-saver-overlay" title="Tap to wake">
             <div class="oled-saver-hint">
               OLED Saver Active<br>
-              <span style="font-size: 0.7rem; opacity: 0.6;">Tap screen to restore preview</span>
+              <span style="font-size: 0.7rem;">Tap or press Esc to restore preview</span>
             </div>
           </div>
 
           <!-- Hardware Zoom Floating Control -->
           <div id="zoomControlBar" class="zoom-control-bar">
             <span>Zoom</span>
-            <input type="range" id="zoomSlider" class="zoom-slider" min="1" max="5" step="0.1" value="1">
+            <input type="range" id="zoomSlider" class="zoom-slider" aria-label="Camera zoom" min="1" max="5" step="0.1" value="1">
             <span id="zoomValText">1.0x</span>
           </div>
 
           <!-- Hardware Focus Floating Control -->
           <div id="focusControlBar" class="focus-control-bar">
             <span>Focus</span>
-            <input type="range" id="focusSlider" class="focus-slider" min="0" max="1" step="0.05" value="0.2">
+            <input type="range" id="focusSlider" class="focus-slider" aria-label="Focus distance" min="0" max="1" step="0.05" value="0.2">
             <span id="focusValText">Auto</span>
           </div>
 
@@ -311,10 +311,10 @@
                   <input type="range" id="focusDistanceSlider" min="0" max="1" step="0.05" value="0.2" style="width: 100%; accent-color: var(--accent-cyan);">
                 </div>
 
-                <div class="form-group">
+                <div class="form-group" id="audioToggleGroup">
                   <label class="checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 0.85rem;">
                     <input type="checkbox" id="audioToggle">
-                    <span>Enable microphone audio broadcast</span>
+                    <span id="audioToggleLabel">Enable microphone audio broadcast</span>
                   </label>
                 </div>
 
@@ -392,11 +392,11 @@
                   <div id="controlDetailsPanel" style="display: none; margin-top: 10px;">
                     <div class="form-row" style="align-items: center; margin-bottom: 8px;">
                       <div class="form-group flex-1" style="margin-bottom: 0;">
-                        <label style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.5px; opacity: 0.7; margin-bottom: 2px;">Session Control PIN</label>
+                        <label for="controlPinDisplay" style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.5px; opacity: 0.7; margin-bottom: 2px;">Control PIN</label>
                         <div class="input-action-group">
                           <input type="text" id="controlPinDisplay" readonly value="------" style="font-family: monospace; font-size: 1.1rem; letter-spacing: 2px; text-align: center; font-weight: 700; background: rgba(0, 0, 0, 0.3); color: var(--accent-cyan);">
-                          <button type="button" id="btnCopyControlPin" class="btn-action-inline" title="Copy Session PIN">Copy</button>
-                          <button type="button" id="btnRegenControlPin" class="btn-action-inline" title="Regenerate PIN">New</button>
+                          <button type="button" id="btnCopyControlPin" class="btn-action-inline" title="Copy Control PIN">Copy</button>
+                          <button type="button" id="btnRegenControlPin" class="btn-action-inline" title="Create a new Control PIN">New</button>
                         </div>
                       </div>
                     </div>
@@ -448,6 +448,7 @@
               </div>
             </details>
           </div>
+        </div>
 
         <!-- Viewer roster (live while streaming) -->
         <div class="card roster-card" id="viewersCard" style="display: none;">
@@ -464,12 +465,12 @@
             <button type="button" id="btnToggleQrPreview" class="btn-ghost-sm">Show QR</button>
           </div>
           <p class="card-desc" id="shareQrDesc" style="margin-bottom: 8px;">Share this link or QR code to open the viewer live:</p>
-          <div id="shareCredentialsRow" style="display: flex; gap: 16px; margin-bottom: 10px; font-size: 0.82rem; background: rgba(255,255,255,0.03); padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle);">
+          <div id="shareCredentialsRow" style="display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 10px; font-size: 0.82rem; background: rgba(255,255,255,0.03); padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle);">
             <div><span style="opacity: 0.7;">Room:</span> <strong id="shareRoomCode" style="color: var(--accent-cyan); font-family: monospace; font-size: 0.95rem;">------</strong></div>
-            <div><span style="opacity: 0.7;">PIN:</span> <strong id="sharePinCode" style="color: var(--accent-emerald); font-family: monospace; font-size: 0.95rem;">------</strong></div>
+            <div><span style="opacity: 0.7;">Access PIN:</span> <strong id="sharePinCode" style="color: var(--accent-emerald); font-family: monospace; font-size: 0.95rem;">------</strong></div>
           </div>
           <div class="share-input-row">
-            <input type="text" id="viewerQrLinkInput" readonly class="code-input">
+            <input type="text" id="viewerQrLinkInput" readonly aria-label="Viewer link" class="code-input">
             <button type="button" id="btnCopyViewerLink" class="btn btn-primary btn-sm">Copy Link</button>
           </div>
           <div style="margin-top: 6px; font-size: 0.75rem; color: var(--text-secondary); display: flex; align-items: center; justify-content: space-between;">
@@ -495,7 +496,7 @@
             <div id="localViewerCard" class="integration-item" style="display: none;">
               <div class="integration-title">Direct PC Viewer (0 B tunnel traffic)</div>
               <div class="share-input-row">
-                <input type="text" id="localViewerLinkInput" readonly class="code-input">
+                <input type="text" id="localViewerLinkInput" readonly aria-label="Local viewer link" class="code-input">
                 <button type="button" id="btnCopyLocalLink" class="btn btn-secondary btn-sm">Copy</button>
               </div>
               <a id="localViewerLink" href="#" target="_blank" style="display: none;"></a>
@@ -505,7 +506,7 @@
             <div id="pythonLinkCard" class="integration-item" style="display: none;">
               <div class="integration-title">Python OpenCV / PyTorch Stream Link</div>
               <div class="share-input-row">
-                <input type="text" id="pythonStreamUrl" readonly class="code-input">
+                <input type="text" id="pythonStreamUrl" readonly aria-label="Python stream link" class="code-input">
                 <button type="button" id="btnCopyPythonUrl" class="btn btn-secondary btn-sm">Copy</button>
               </div>
             </div>
@@ -536,11 +537,11 @@
   </div>
 
   <!-- Permanent Password Modal -->
-  <div id="passwordModal" class="modal-overlay" style="display: none;">
+  <div id="passwordModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="passwordModalTitle" style="display: none;">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>Permanent Control Password</h3>
-        <button type="button" id="btnClosePasswordModal" class="btn-close-modal">&times;</button>
+        <h3 id="passwordModalTitle">Permanent Control Password</h3>
+        <button type="button" id="btnClosePasswordModal" class="btn-close-modal" aria-label="Close">&times;</button>
       </div>
       <div class="modal-body">
         <p style="font-size: 0.85rem; opacity: 0.8; margin-bottom: 12px;">
@@ -554,7 +555,7 @@
           <label for="permPasswordConfirm" style="display: block; margin-bottom: 4px; font-size: 0.85rem;">Confirm Password</label>
           <input type="password" id="permPasswordConfirm" placeholder="Confirm password" class="form-input" style="width: 100%;">
         </div>
-        <div id="passwordModalStatus" style="font-size: 0.8rem; min-height: 20px;"></div>
+        <div id="passwordModalStatus" role="alert" style="font-size: 0.8rem; min-height: 20px;"></div>
       </div>
       <div class="modal-footer">
         <button type="button" id="btnClearPassword" class="btn btn-secondary btn-sm" style="margin-right: auto;">Clear Password</button>
@@ -565,17 +566,17 @@
   </div>
 
   <!-- WebRTC mDNS Local IP Concealment Guidance Modal -->
-  <div id="mdnsGuidanceModal" class="modal-overlay" style="display: none;">
+  <div id="mdnsGuidanceModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="mdnsGuidanceTitle" style="display: none;">
     <div class="modal-card" style="max-width: 580px;">
       <div class="modal-header">
         <div style="display: flex; align-items: center; gap: 8px;">
           <span style="font-size: 1.3rem;">🌐</span>
           <div>
-            <h3 style="margin: 0; font-size: 1.05rem;">WebRTC Local IP Setting Guide</h3>
+            <h3 id="mdnsGuidanceTitle" style="margin: 0; font-size: 1.05rem;">WebRTC Local IP Setting Guide</h3>
             <span id="mdnsModalBrowserBadge" class="badge" style="font-size: 0.72rem; padding: 1px 7px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border-radius: var(--radius-pill); font-weight: 600;">Comet</span>
           </div>
         </div>
-        <button type="button" id="btnCloseMdnsModal" class="btn-close-modal">&times;</button>
+        <button type="button" id="btnCloseMdnsModal" class="btn-close-modal" aria-label="Close">&times;</button>
       </div>
 
       <div class="modal-body" style="padding: 16px 20px;">

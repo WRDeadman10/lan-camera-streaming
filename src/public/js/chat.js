@@ -26,6 +26,8 @@ export const FALLBACK_CHAT_WALLPAPERS = [
   'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=1080&q=80&auto=format&fit=crop'  // Deep calm sea
 ];
 
+const ChatSendTimeoutMs = 8000;
+
 const CHAT_ADJECTIVES = [
   'Cosmic', 'Swift', 'Bright', 'Lunar', 'Solar', 'Silent', 'Nova', 'Cyber',
   'Stellar', 'Quantum', 'Echo', 'Neon', 'Velvet', 'Shadow', 'Crimson', 'Azure',
@@ -283,7 +285,7 @@ export class ChatManager {
     if (this.elements.messagesContainer) {
       this.elements.messagesContainer.innerHTML = `
         <div class="chat-bubble system">
-          <span>🔒 Messages are room-scoped and encrypted over your streaming session.</span>
+          <span>Messages are visible to everyone in this room.</span>
         </div>
       `;
     }
@@ -374,7 +376,7 @@ export class ChatManager {
 
       <!-- Inline Name Edit Bar -->
       <div id="chatNameEditBar" class="chat-name-edit-bar" style="display: none;">
-        <input type="text" id="chatNameInput" class="chat-name-input" maxlength="32" placeholder="Your display name">
+        <input type="text" id="chatNameInput" class="chat-name-input" maxlength="32" placeholder="Your display name" aria-label="Your display name">
         <button type="button" id="btnChatSaveName" class="btn btn-primary btn-sm">Save</button>
         <button type="button" id="btnChatCancelName" class="btn btn-secondary btn-sm">Cancel</button>
       </div>
@@ -385,7 +387,7 @@ export class ChatManager {
         <div class="chat-bg-overlay"></div>
         <div id="chatMessages" class="chat-messages" role="log" aria-live="polite">
           <div class="chat-bubble system">
-            <span>🔒 Messages are room-scoped and encrypted over your streaming session.</span>
+            <span>Messages are visible to everyone in this room.</span>
           </div>
         </div>
       </div>
@@ -393,7 +395,7 @@ export class ChatManager {
       <!-- WhatsApp-style Input Footer -->
       <form id="chatForm" class="chat-footer">
         <div class="chat-input-wrapper">
-          <input type="text" id="chatInput" class="chat-input" placeholder="Connect to a room to chat..." maxlength="2000" disabled autocomplete="off">
+          <input type="text" id="chatInput" class="chat-input" placeholder="Connect to a room to chat..." maxlength="2000" disabled autocomplete="off" aria-label="Message">
         </div>
         <button type="submit" id="btnChatSend" class="chat-send-btn" title="Send message" disabled>
           <svg viewBox="0 0 24 24" fill="currentColor">
@@ -459,7 +461,10 @@ export class ChatManager {
         e.preventDefault();
         this.saveEditedName();
       } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation(); // the window handler would close the whole chat
         this.elements.nameEditBar.style.display = 'none';
+        this.elements.btnEditName.focus();
       }
     });
 
@@ -523,6 +528,13 @@ export class ChatManager {
     const raw = this.elements.nameInput.value;
     const clean = raw.trim().slice(0, 32);
     if (!clean) {
+      const nameInput = this.elements.nameInput;
+      nameInput.value = '';
+      nameInput.placeholder = 'Enter a name';
+      nameInput.classList.remove('shake-alert');
+      void nameInput.offsetWidth; // restarts the animation
+      nameInput.classList.add('shake-alert');
+      nameInput.focus();
       return;
     }
     const oldName = this.username;
@@ -556,11 +568,12 @@ export class ChatManager {
       this.updateUnreadBadge();
       this.scrollToBottom();
       setTimeout(() => {
-        if (this.elements.input && !this.elements.input.disabled) {
+        if (this.isOpen && this.elements.input && !this.elements.input.disabled) {
           this.elements.input.focus();
         }
       }, 200);
     } else {
+      const hadFocus = this.elements.drawer.contains(document.activeElement);
       this.elements.drawer.classList.remove('open');
       this.elements.backdrop.classList.remove('open');
       if (typeof document !== 'undefined' && document.body) {
@@ -568,6 +581,9 @@ export class ChatManager {
       }
       this.elements.nameEditBar.style.display = 'none';
       this.resetMobileKeyboardOffset();
+      if (hadFocus && this.elements.floatBtn.style.display !== 'none') {
+        this.elements.floatBtn.focus();
+      }
     }
   }
 
@@ -702,14 +718,16 @@ export class ChatManager {
       this.elements.unreadBadge.style.display = 'flex';
       this.elements.unreadBadge.textContent = this.unreadCount > 99 ? '99+' : String(this.unreadCount);
       this.elements.floatBtn.classList.add('has-unread');
+      this.elements.floatBtn.setAttribute('aria-label', `Open Room Chat, ${this.unreadCount} unread`);
     } else {
       this.elements.unreadBadge.style.display = 'none';
       this.elements.floatBtn.classList.remove('has-unread');
+      this.elements.floatBtn.setAttribute('aria-label', 'Open Room Chat');
     }
   }
 
   /**
-   * Submits a new text message.
+   * Submits a new text message. The text stays in the field until the server confirms it.
    */
   submitMessage() {
     const raw = this.elements.input.value;
@@ -718,20 +736,38 @@ export class ChatManager {
       return;
     }
 
+    if (!this.socket.connected) {
+      this.showNotSent(); // an emit now would be buffered and could arrive later, after the user sent the text again
+      return;
+    }
+
+    const roomId = this.roomId;
     const payload = {
-      roomId: this.roomId,
+      roomId,
       text: clean,
       senderName: this.username,
       senderUserId: this.userId
     };
 
-    this.elements.input.value = '';
-    this.elements.sendBtn.disabled = true;
+    this.elements.input.focus();
+    this.elements.sendBtn.disabled = true; // also blocks a second submit with Enter
 
-    this.socket.emit('chat:message', payload, (res) => {
-      this.elements.sendBtn.disabled = false;
-      this.elements.input.focus();
+    this.socket.timeout(ChatSendTimeoutMs).emit('chat:message', payload, (err, res) => {
+      this.elements.sendBtn.disabled = !this.roomId;
+      if (this.roomId !== roomId) {
+        return;
+      }
+      if (err || !res || !res.success) {
+        this.showNotSent();
+      } else if (this.elements.input.value === raw) {
+        this.elements.input.value = '';
+      }
     });
+  }
+
+  showNotSent() {
+    this.notSentCount = (this.notSentCount || 0) + 1;
+    this.appendSystemMessage({ id: `sys_not_sent_${this.notSentCount}`, text: 'Not sent - connection lost. Try again.' });
   }
 
   /**
@@ -757,8 +793,10 @@ export class ChatManager {
       this.renderedMessageIds.add(msgId);
     }
 
+    // The user id is stored per browser, so a sender tab and a viewer tab share it: the role tells them apart.
+    const ownRole = this.role === 'studio-sender' ? 'sender' : this.role;
     const isSelf = Boolean(
-      (msg.senderUserId && this.userId && msg.senderUserId === this.userId) ||
+      (msg.senderUserId && this.userId && msg.senderUserId === this.userId && (!msg.senderRole || msg.senderRole === ownRole)) ||
       (this.socket && msg.senderId && msg.senderId === this.socket.id)
     );
 

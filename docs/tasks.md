@@ -718,6 +718,12 @@ Decision: **ADR-025**.
 - [x] `tests/release-downloads.test.js` (11 tests); existing download tests pin `DOWNLOADS_FROM_GITHUB=false`. Live check against GitHub: both routes answer 302 to the 1.0.46 assets and the followed download is 200.
 - [ ] Browser check of the viewer "Download Driver" link (hidden iframe following the redirect) in real Chrome.
 
+### P4.30 — UX Audit of Hub, Sender and Viewer (ADR-058)
+- [x] 117 findings fixed: join, waiting and error states, fullscreen and remote control, phone layout, share card, live settings, wording, accessibility.
+- [x] Tests: `tests/viewer-ux.test.js`, `tests/sender-ux.test.js`, `tests/shared-ux.test.js` (real page scripts under jsdom).
+- [ ] Live check on a real iPhone and Android phone (keyboard, fullscreen, microphone), Firefox and Safari.
+- [ ] Control dialog in fullscreen: Tab can still reach the zoom buttons behind it.
+
 ### P4.29 — Virtual Camera Frame Rate (ADR-057)
 - [x] Frames are paced, encoded and uploaded in a worker; parallel uploads; frame size follows the uplink; real frame rate shown on the page.
 - [x] Phone and viewer page never upload for the virtual camera at the same time; the phone takes over when the page goes silent.
