@@ -1295,7 +1295,8 @@ With the server on an Oracle VM (`https://lan-camera.duckdns.org`) and the helpe
 - **SYSTEM worker:** it has no local server any more. The service starts a normal helper with the rights of the signed-in user for web pages; that helper never streams while the service runs. The worker asks the person at the PC once per server before it streams (`HKLM\SOFTWARE\LanCameraRemoteControl\ApprovedServers`), because the saved stream can be written by any program of the user and the worker can confirm administrator prompts. Moving an RDP session is only done for its own user.
 - **Input:** wheel direction, the captured monitor's position, mixed DPI, keyboard layouts (scan codes), back/forward buttons, AltGr and right Ctrl, and every way a controller can disappear while holding a key. Pause and Ctrl+Alt+Shift+Esc stop remote input only when pressed at the PC; the sender page can resume it.
 - **Reliability:** a lock file left by a power cut no longer blocks the stream; a wrong PIN is not retried every few seconds; broken viewer connections are offered again; portrait monitors; one leaked handle per input event.
-- **Known limits:** a PC without any monitor still needs a display plug or virtual display: the installer only stages the MttVDD driver and creates no device. When a page shares a second monitor, the browser does not say which one.
+- **PC without a monitor:** the installer only staged the MttVDD driver, which creates no device by itself. It now offers a virtual display as an option (`--install-display`), ticked only when no monitor is found, because on any other PC it is an extra screen on which windows can get lost. It is removed on uninstall only when this program created it. An existing MttVDD device and settings path are left alone.
+- **Known limits:** when a page shares a second monitor, the browser does not say which one.
 
 ## Open decisions to revisit after the first working stream
 
