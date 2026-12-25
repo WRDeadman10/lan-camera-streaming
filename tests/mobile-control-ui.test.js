@@ -397,6 +397,79 @@ describe('Mobile Remote Control UI and Interaction Engine Verification', () => {
     assert.deepStrictEqual(diffTypedText(pad, pad.slice(1)), { backspaces: 1, text: '' });
     assert.deepStrictEqual(diffTypedText(pad, ''), { backspaces: 1, text: '' }, 'never more than the user asked for');
     assert.deepStrictEqual(diffTypedText(pad, pad), { backspaces: 0, text: '' });
+    for (const emoji of ['\u2764\uFE0F', '👍🏽', '🇮🇳', '👨‍👩‍👧', '1\uFE0F\u20E3', '\u{1F3F4}\u{E0067}\u{E0062}\u{E007F}']) {
+      assert.deepStrictEqual(diffTypedText(pad + 'abc' + emoji, pad + 'abc'), { backspaces: 1, text: '' }, emoji);
+    }
+    assert.deepStrictEqual(diffTypedText(pad + '👍🏽', pad + '👍🏿'), { backspaces: 1, text: '👍🏿' });
+    assert.strictEqual(diffTypedText(pad + '12', pad).backspaces, 2, 'digits are not joined');
+    assert.strictEqual(diffTypedText(pad + 'e\u0301', pad).backspaces, 2, 'an accent of its own is removed by itself');
+  });
+
+  test('Backspace can be held as long as needed, also after a tap in the middle of a word', () => {
+    const phone = openPhone();
+    phone.controller.openKeyboard();
+    phone.input.dispatchEvent(new phone.window.CompositionEvent('compositionstart'));
+    phone.type(phone.input.value + 'hel', { isComposing: true });
+    phone.touch('touchstart', [[100, 100]]); // ends the composition without a compositionend
+    phone.touch('touchend', [], [[100, 100]]);
+    phone.events.length = 0;
+    for (let i = 0; i < 130 && phone.input.value !== ''; i++) {
+      phone.type(phone.input.value.slice(0, -1), { inputType: 'deleteContentBackward' });
+    }
+    assert.strictEqual(phone.events.filter((event) => event.code === 'Backspace').length, 130);
+  });
+
+  test('screen readers meet the keyboard field only while the keyboard is open', () => {
+    const phone = openPhone();
+    assert.strictEqual(phone.input.getAttribute('aria-hidden'), 'true');
+    phone.controller.openKeyboard();
+    assert.strictEqual(phone.input.hasAttribute('aria-hidden'), false);
+    phone.controller.dismissKeyboard();
+    assert.strictEqual(phone.input.getAttribute('aria-hidden'), 'true');
+  });
+
+  test('turning the phone while typing leaves no zoom behind, but the zoom of the user stays', () => {
+    const turn = (phone) => {
+      phone.window.innerWidth = 844;
+      phone.window.innerHeight = 390;
+      phone.viewport.width = 844;
+      phone.setKeyboardHeight(200);
+    };
+    const phone = openPhone();
+    phone.controller.openKeyboard();
+    phone.setKeyboardHeight(300);
+    assert.strictEqual(phone.zoom.scale, 1.0);
+    turn(phone);
+    assert.ok(phone.zoom.scale > 1.2, 'the picture does not shrink to the low area above the keyboard');
+    phone.zoom.panBy(10, 0); // moving the view is not zooming
+    phone.controller.dismissKeyboard();
+    assert.strictEqual(phone.zoom.scale, 1.0);
+
+    const zoomed = openPhone();
+    zoomed.controller.openKeyboard();
+    zoomed.setKeyboardHeight(300);
+    zoomed.zoom.setZoom(2.5);
+    zoomed.controller.dismissKeyboard();
+    assert.ok(zoomed.zoom.scale > 2.4);
+  });
+
+  test('slow two-finger scrolling adds up, and a slow press is still a click', () => {
+    const phone = openPhone();
+    const fingers = (y) => [[150, y], [200, y]];
+    phone.touch('touchstart', fingers(100));
+    for (let y = 101.5; y <= 180; y += 1.5) {
+      phone.touch('touchmove', fingers(y));
+    }
+    const total = phone.events.reduce((sum, event) => sum + (event.type === 'mouse_wheel' ? -event.deltaY : 0), 0);
+    assert.ok(total > 200, `scrolled by ${total}`);
+    phone.touch('touchend', [], fingers(180));
+
+    phone.events.length = 0;
+    phone.zoom.ignoreNextClick = false;
+    phone.touch('touchstart', [[100, 100]]);
+    phone.controller.touchStartTime -= 400;
+    phone.touch('touchend', [], [[100, 100]]);
+    assert.deepStrictEqual(phone.events, [{ type: 'mouse_click', button: 'left' }]);
   });
 
   test('word suggestions are not typed twice and Backspace works in an empty field', () => {
@@ -512,9 +585,10 @@ describe('Mobile Remote Control UI and Interaction Engine Verification', () => {
     phone.controller.setMode('touch');
     phone.touch('touchstart', [[195, 60]]); // the picture starts at 190
     phone.touch('touchend', [], [[195, 60]]);
-    assert.deepStrictEqual(phone.events, []);
+    phone.touch('touchstart', [[195, 60]]);
+    phone.touch('touchend', [], [[195, 60]]);
+    assert.deepStrictEqual(phone.events, [], 'neither one tap nor two');
 
-    phone.controller.lastTapTime = 0;
     phone.touch('touchstart', [[195, 300]]);
     phone.touch('touchend', [], [[195, 300]]);
     phone.touch('touchstart', [[196, 300]]);

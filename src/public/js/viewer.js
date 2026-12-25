@@ -2640,7 +2640,8 @@ function setupRemoteControlHandlers() {
       }
       e.preventDefault();
       // preventDefault() keeps the focus where it was; after a click on the picture the keyboard belongs to the remote PC.
-      if (document.activeElement && document.activeElement !== document.body) {
+      const isKeyboardKept = Boolean(mobileRemoteController) && mobileRemoteController.keepKeyboardOnClick();
+      if (!isKeyboardKept && document.activeElement && document.activeElement !== document.body) {
         document.activeElement.blur();
       }
       heldMouseButtons.clear();
