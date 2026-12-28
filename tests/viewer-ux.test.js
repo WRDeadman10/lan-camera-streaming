@@ -200,7 +200,7 @@ function press(code, options = {}) {
 test('waiting for a sender is explained, without tools for a picture that does not exist, and can be left', async () => {
   assert.equal(isShown('floatingZoomControls'), false, 'no zoom buttons over the join form');
   join({ hasPeer: false });
-  assert.equal(element('overlayTitle').textContent, 'Waiting for the sender');
+  assert.equal(element('overlayTitle').textContent, 'Waiting for the Caster');
   assert.equal(isShown('videoOverlay'), true);
   for (const id of ['overlayJoinForm', 'btnOverlayReconnect', 'streamVitalsBar', 'floatingZoomControls']) {
     assert.equal(isShown(id), false, `${id} is hidden while waiting`);
@@ -208,7 +208,7 @@ test('waiting for a sender is explained, without tools for a picture that does n
   assert.equal(isShown('viewerSidebarPane'), true, 'the Leave button stays reachable');
 
   socket.receive('peer:joined', { peerId: 'sender-1' });
-  assert.equal(element('overlayTitle').textContent, 'Connecting to the sender...');
+  assert.equal(element('overlayTitle').textContent, 'Apparating to the Caster...');
 
   socket.receive('webrtc:offer', { type: 'offer', sdp: 'v=0', senderId: 'sender-1' });
   await settle();
@@ -228,7 +228,7 @@ test('when the browser blocks sound the picture starts muted and the page says h
   isSoundAllowed = true;
   assert.equal(element('remoteVideo').muted, true);
   assert.match(element('infoAlert').textContent, /Sound is off/);
-  assert.equal(element('btnHudAudio').title, 'Unmute sound');
+  assert.equal(element('btnHudAudio').title, 'Sonorus (unmute sound)');
 
   element('btnHudAudio').click();
   element('remoteVideo').dispatchEvent(new window.Event('volumechange'));
@@ -256,11 +256,11 @@ test('a muted start is not blamed on the sound when the sender has none', async 
 test('another studio camera that joins or stops does not cover the running picture', async () => {
   await goLive();
   socket.receive('peer:joined', { peerId: 'sender-2' });
-  assert.equal(element('statusText').textContent, 'Live Feed');
+  assert.equal(element('statusText').textContent, 'Vision Live');
   socket.receive('stream:state', { state: 'stopped' });
   socket.receive('peer:left', { role: 'sender', peerId: 'sender-2' });
   assert.equal(isShown('videoOverlay'), false);
-  assert.equal(element('statusText').textContent, 'Live Feed');
+  assert.equal(element('statusText').textContent, 'Vision Live');
   assert.equal(element('remoteVideo').srcObject, stream);
 });
 
@@ -269,12 +269,12 @@ test('Stop on the sender is reported as such, also after the leave that follows 
   socket.receive('stream:state', { state: 'stopped' });
   peer.change('disconnected');
   socket.receive('peer:left', { role: 'sender', peerId: 'sender-1' });
-  assert.equal(element('overlayTitle').textContent, 'Stream Stopped');
+  assert.equal(element('overlayTitle').textContent, 'The vision has ended');
   assert.equal(element('remoteVideo').srcObject, null);
 
   await goLive();
   socket.receive('peer:left', { role: 'sender', peerId: 'sender-1' });
-  assert.equal(element('overlayTitle').textContent, 'Sender Disconnected');
+  assert.equal(element('overlayTitle').textContent, 'The Caster vanished');
 });
 
 test('an outdated PIN ends the automatic rejoin and leads back to an empty PIN field', async () => {
@@ -311,7 +311,7 @@ test('leaving shows the join form with the last room, and an emptied field is no
 
   element('roomId').value = '';
   element('btnJoin').click();
-  assert.equal(element('overlayErrorAlert').textContent, 'Please enter the Room ID.');
+  assert.equal(element('overlayErrorAlert').textContent, 'Please enter the Chamber ID.');
   assert.equal(socket.take('room:join').length, 0);
 });
 
@@ -326,14 +326,14 @@ test('fallback mode: the picture returns when the sender returns, and late frame
 
   socket.receive('peer:left', { role: 'sender', peerId: 'sender-1' });
   socket.receive('tunnel:frame', frame);
-  assert.equal(element('overlayTitle').textContent, 'Sender Disconnected');
+  assert.equal(element('overlayTitle').textContent, 'The Caster vanished');
   assert.equal(isShown('videoOverlay'), true, 'a frame that was still on the way is ignored');
 
   socket.receive('peer:joined', { peerId: 'sender-2' });
-  assert.equal(element('overlayTitle').textContent, 'Connecting to the sender...');
+  assert.equal(element('overlayTitle').textContent, 'Apparating to the Caster...');
   socket.receive('tunnel:frame', frame);
   assert.equal(isShown('videoOverlay'), false);
-  assert.match(element('statusText').textContent, /^Live/);
+  assert.match(element('statusText').textContent, /^Vision Live/);
   leave();
   element('mediaMode').value = 'webrtc';
 });
@@ -404,7 +404,7 @@ test('losing control is explained in words and unlocks mirror and rotate', async
   assert.equal(element('btnHudFlipH').disabled, true);
   assert.doesNotMatch(element('remoteVideo').style.transform, /scaleX/, 'clicks are translated for an unmirrored picture');
   socket.receive('control:revoked', { reason: 'revoked_by_host' });
-  assert.equal(element('infoAlert').textContent, 'The sender ended your remote control.');
+  assert.equal(element('infoAlert').textContent, 'The Caster ended your remote control.');
   assert.equal(element('errorAlert').textContent, '');
   assert.equal(element('btnHudFlipH').disabled, false);
 });
@@ -679,4 +679,15 @@ test('switching the studio camera ends control with its own explanation', async 
   await takeControl();
   socket.receive('control:revoked', { reason: 'camera_switched' });
   assert.equal(element('infoAlert').textContent, 'Remote control ended because another camera was selected.');
+});
+
+test('a viewer thrown out by the super admin returns to the join form, learns why and does not rejoin', async () => {
+  leave();
+  await goLive();
+  socket.take('room:join');
+  socket.receive('room:expelled', { reason: 'kicked', roomId: 'ux-room' });
+  assert.equal(element('statusText').textContent, 'Banished');
+  assert.match(element('overlayErrorAlert').textContent, /banished you/);
+  assert.equal(element('btnJoin').disabled, false);
+  assert.equal(socket.take('room:join').length, 0);
 });

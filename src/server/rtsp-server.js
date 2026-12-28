@@ -328,6 +328,25 @@ export class RtspServer {
     return false;
   }
 
+  getRoomClientCount(roomId) {
+    let count = 0;
+    for (const session of this.sessions.values()) {
+      if (session.playing && session.roomId === roomId) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  /** Disconnects every player that reads this room. */
+  closeRoom(roomId) {
+    for (const session of Array.from(this.sessions.values())) {
+      if (session.roomId === roomId) {
+        session.socket.destroy(); // its "close" event removes the session
+      }
+    }
+  }
+
   close() {
     for (const socket of this.allSockets) {
       try {

@@ -8,6 +8,8 @@
  * honoured only while the page is fullscreen. preventDefault() on keydown is ignored for reserved shortcuts.
  */
 
+import { themeText } from './theme.js';
+
 export const KeyboardCaptureState = Object.freeze({
   INACTIVE: 'inactive',
   LOCKED: 'locked',
@@ -33,14 +35,14 @@ export function describeKeyboardCapture(state) {
     case KeyboardCaptureState.NEEDS_FULLSCREEN:
       return {
         label: '⌨ Go fullscreen to capture Ctrl+W / Ctrl+T',
-        title: 'Your browser keeps shortcuts such as Ctrl+W and Ctrl+T unless the viewer is fullscreen. Click to enter fullscreen.',
+        title: themeText('Your browser keeps shortcuts such as Ctrl+W and Ctrl+T unless the viewer is fullscreen. Click to enter fullscreen.'),
         tone: 'warn',
         actionable: true
       };
     case KeyboardCaptureState.UNSUPPORTED:
       return {
         label: '⌨ Shortcuts not captured',
-        title: 'Keyboard capture needs Chrome or Edge on https:// or http://localhost. Open the viewer on localhost or through the https tunnel link.',
+        title: themeText('Keyboard capture needs Chrome or Edge on https:// or http://localhost. Open the viewer on localhost or through the https tunnel link.'),
         tone: 'error',
         actionable: false
       };

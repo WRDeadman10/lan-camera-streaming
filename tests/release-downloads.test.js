@@ -210,3 +210,21 @@ test('CSP frame-src allows the GitHub release hosts so the hidden download frame
     assert.ok(frameSrc.includes('https://*.githubusercontent.com'));
   });
 });
+
+test('the pages learn the versions of the latest releases, and nothing when GitHub is not used', async () => {
+  const releaseResolver = {
+    resolve: async (repo) => (repo === HelperRepo ? { url: '', name: '', tag: 'v1.0.60' } : null)
+  };
+  for (const [downloadsFromGithub, expected] of [['true', { helper: '1.0.60', driver: null }], ['false', { helper: null, driver: null }]]) {
+    const config = loadConfig({ PORT: '3010', ACCESS_PIN: 'testpass', DOWNLOADS_FROM_GITHUB: downloadsFromGithub });
+    config.releaseResolver = releaseResolver;
+    const { httpServer } = createServer(config, new Logger('error'));
+    await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+    try {
+      const response = await fetch(`http://127.0.0.1:${httpServer.address().port}/api/component-releases`);
+      assert.deepEqual(await response.json(), expected);
+    } finally {
+      await new Promise((resolve) => httpServer.close(resolve));
+    }
+  }
+});

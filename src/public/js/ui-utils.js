@@ -3,6 +3,8 @@
  * Common UI helper utilities for sender and viewer interfaces.
  */
 
+import { themeText } from './theme.js';
+
 export function showError(message) {
   const alert = document.getElementById('errorAlert');
   if (alert) {
@@ -346,7 +348,7 @@ export function updateVitals({ fps, resolution, path, viewers, rtt } = {}) {
   }
   if (viewersEl && viewers !== undefined) {
     if (typeof viewers === 'number') {
-      viewersEl.textContent = `${viewers} ${viewers === 1 ? 'Viewer' : 'Viewers'}`;
+      viewersEl.textContent = themeText(viewers === 1 ? '{0} Viewer' : '{0} Viewers', viewers);
     } else {
       viewersEl.textContent = viewers || '--';
     }

@@ -219,6 +219,9 @@ installGlobal('fetch', async (url, init) => {
     }
     return helper.answer(url, init);
   }
+  if (url === '/api/component-releases') {
+    return { ok: true, json: async () => ({ helper: '1.0.60', driver: null }) };
+  }
   if (url === '/api/lan-info') {
     await holdLanInfo;
     return { ok: true, json: async () => lanInfo };
@@ -349,14 +352,14 @@ test('in fallback mode the viewer count follows the room and one leaving viewer 
   const viewers = [{ id: 'viewer-1', displayName: 'A' }, { id: 'viewer-2', displayName: 'B' }];
   fakeSocket.receive('room:participants', { senders: [], viewers });
   fakeSocket.receive('peer:joined', { peerId: 'viewer-2' });
-  assert.equal(element('vitalViewers').textContent, '2 Viewers');
+  assert.equal(element('vitalViewers').textContent, '2 Seers');
   fakeSocket.receive('room:participants', { senders: [], viewers: viewers.slice(0, 1) });
   fakeSocket.receive('peer:left', { peerId: 'viewer-2' });
-  assert.equal(element('vitalViewers').textContent, '1 Viewer');
-  assert.equal(element('statusText').textContent, 'Live (zrok Tunnel Relay)');
+  assert.equal(element('vitalViewers').textContent, '1 Seer');
+  assert.equal(element('statusText').textContent, 'Vision Live (zrok Tunnel Relay)');
   fakeSocket.receive('room:participants', { senders: [], viewers: [] });
   fakeSocket.receive('peer:left', { peerId: 'viewer-1' });
-  assert.equal(element('statusText').textContent, 'Waiting for viewers...');
+  assert.equal(element('statusText').textContent, 'Waiting for Seers...');
   element('btnStop').click();
   change('mediaMode', 'webrtc');
 });
@@ -392,7 +395,7 @@ test('Revoke always names the streamed room and reports what really happened', a
   const revoke = fakeSocket.last('control:revoke');
   assert.equal(revoke.payload.roomId, 'ux-room');
   revoke.acknowledge({ success: true, revoked: false });
-  assert.equal(element('infoAlert').textContent, 'No viewer was in control.');
+  assert.equal(element('infoAlert').textContent, 'No Seer was in control.');
   revoke.acknowledge({ success: false, error: 'Unauthorized.' });
   assert.equal(element('errorAlert').textContent, 'Unauthorized.');
   element('btnStop').click();
@@ -411,7 +414,7 @@ test('a new controller is announced and Revoke is made visible; Stop clears the 
   assert.equal(element('sessionSetupCard').classList.contains('setup-collapsed'), false);
   assert.equal(element('advancedSettingsSection').open, true);
   assert.equal(element('btnRevokeControl').style.display, 'inline-block');
-  assert.match(window.document.body.textContent, /A viewer now controls this PC/);
+  assert.match(window.document.body.textContent, /A Seer now controls this PC/);
 
   element('btnToggleSetup').click();
   fakeSocket.receive('control:controller-joined', { controllerId: 'viewer-1', reconnected: true });
@@ -462,7 +465,7 @@ test('a viewer that leaves while Stop is pressed does not turn the status back t
   element('btnStop').click();
   fakeSocket.receive('peer:left', { peerId: 'viewer-1' });
   fakeSocket.receive('room:participants', { participants: [] });
-  assert.equal(element('statusText').textContent, 'Stopped');
+  assert.equal(element('statusText').textContent, 'Vision ended');
   assert.equal(element('viewersCard').style.display, 'none');
   assert.equal(element('videoOverlay').style.display, 'flex');
 });
@@ -554,6 +557,28 @@ for (const useWebSocket of [true, false]) {
     }
   });
 }
+
+test('an outdated helper is offered the new version, a current one is not', async () => {
+  const isOffered = () => element('controlHelperUpdate').style.display === 'flex';
+  await startControlled();
+  assert.equal(isOffered(), true, 'an old helper does not report its version');
+  assert.match(element('controlHelperUpdateText').textContent, /1\.0\.60 is available/);
+  assert.match(element('controlHelperUpdate').querySelector('a').href, /\/download\/control-helper-setup$/);
+
+  change('controlToggle', false);
+  assert.equal(isOffered(), false);
+
+  helper.health.version = '1.0.59';
+  change('controlToggle', true);
+  await waitUntil(isOffered);
+  assert.match(element('controlHelperUpdateText').textContent, /1\.0\.59 is installed/);
+
+  change('controlToggle', false);
+  helper.health.version = '1.0.60';
+  change('controlToggle', true);
+  await helperFound();
+  assert.equal(isOffered(), false);
+});
 
 test('a helper that stops during control is reported to both people and found again', async () => {
   const first = await startControlled();
@@ -677,7 +702,7 @@ test('hand-over to the background service: it gets the token and the PIN, and th
   running.health.nativeStream = { running: true, roomJoined: true, handover: true, roomId: 'ux-room' };
   fakeSocket.receive('sender:evicted', {});
   await settle();
-  assert.equal(element('statusText').textContent, 'Stopped');
+  assert.equal(element('statusText').textContent, 'Vision ended');
   assert.equal(element('errorAlert').textContent, '');
   assert.equal(isNoticeShown('backgroundScreenNotice'), true);
   fakeSocket.connected = true;
@@ -697,6 +722,6 @@ test('a room taken by the background service of this PC is taken back once', asy
   fakeSocket.last('room:join').acknowledge(busy);
   await settle();
   assert.equal(helper.posts.filter((post) => post.path === '/screen/stop').length, 1, 'somebody else has the room now');
-  assert.match(element('errorAlert').textContent, /Another sender is already streaming/);
-  assert.equal(element('statusText').textContent, 'Stopped');
+  assert.match(element('errorAlert').textContent, /Another Caster is already streaming/);
+  assert.equal(element('statusText').textContent, 'Vision ended');
 });

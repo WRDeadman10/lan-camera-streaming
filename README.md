@@ -33,7 +33,8 @@ Production-ready self-hosted WebRTC camera streaming application for Windows and
 | **LAN Phone Camera driver** (`lan-camera-setupv<version>.exe`) | The PC that uses the stream as a webcam | [Latest release](https://github.com/WRDeadman10/DirectShow/releases/latest) |
 
 The helper and the driver live in their own repositories (submodules `remote-control-helper` and `vcam`). The download buttons
-in the web app always lead to their latest release.
+in the web app always lead to their latest release. Releases after 1.0.48 of the helper and the camera update themselves
+when nobody uses them (see ADR-063 in `docs/decisions.md`, also for switching it off).
 
 ## Documentation
 
@@ -78,6 +79,7 @@ copy .env.example .env
 Review the variables in `.env`:
 - `PORT`: HTTP port (default `3000`).
 - `ACCESS_PIN`: Security PIN required by sender and viewer to join rooms (default `123456`).
+- `SUPER_ADMIN_PASSWORD`: Password of the super admin page `/admin` (role "Lord Voldemort"), at least 8 characters. Empty (default) switches the role off.
 - `LOG_LEVEL`: Logging verbosity (`info`, `debug`, `warn`, `error`).
 - `STUN_SERVERS`: Comma-separated STUN server URLs for ICE candidate discovery.
 - `HTTPS_CERT_PATH` / `HTTPS_KEY_PATH`: optional, set together to serve HTTPS with your own certificate (`-LocalOnly` mode only).

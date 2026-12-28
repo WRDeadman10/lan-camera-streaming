@@ -1,6 +1,6 @@
 # LAN Camera Streaming — AI Handoff
 
-Last updated: 2026-12-25. Another agent may continue from this file tomorrow: read it, then the docs listed under "Read before implementation". The Windows virtual camera driver is a separate repository mounted as the `vcam/` submodule; its handoff is `vcam/docs/ai_handoff.md`.
+Last updated: 2026-12-28. Another agent may continue from this file tomorrow: read it, then the docs listed under "Read before implementation". The Windows virtual camera driver is a separate repository mounted as the `vcam/` submodule; its handoff is `vcam/docs/ai_handoff.md`.
 
 ## Current status
 
@@ -51,7 +51,7 @@ The project is feature-complete across all 16 proposed ecosystem phases and veri
 | Hosted (Oracle) topology + full audit (ADR-051, ADR-052) | **Delivered and tested, not yet verified on the real VM.** The sender page reaches the helper directly on the user's PC (`helper-transport.js`), the server never dials a helper unless `ENABLE_CONTROL_BRIDGE=true`; `HOSTED=true` mode; helper gated by Host/Origin allow-list with a native consent dialog; ~25 server/browser/helper defects fixed (path traversal, control credential bypass, rate limit, room switching, double input, leaks). Board: `docs/kanban.md`; operations: `docs/deployment.md` |
 | Automated tests | `npm test` 311/311 (was 177 pass / 3 fail / 10 cancelled at the start of the audit); `helper-tests.exe` passes; live probe of the helper exe 27/27 (script not in the repo, see "How to test the native sender" for the isolation method) |
 
-Version: `package.json` is 1.0.49.
+Version: `package.json` is 1.0.50.
 
 ## Read before implementation
 
@@ -101,6 +101,23 @@ Version: `package.json` is 1.0.49.
   - Verified 21/21 chat test suite passing (`tests/chat-signaling.test.js` and `tests/chat-ui.test.js`).
   - Verified embedded asset generation with 23 embedded files (`npm run build:assets`).
 - **Not verified:** Live manual end-to-end chat across two physical devices on separate Wi-Fi networks.
+
+## Modified files (2026-12-28: ADR-063 automatic updates)
+
+- `remote-control-helper/` (submodule, own commit needed): `include/ReleaseUpdater.h`, `InUseMarker.h`, `HelperVersion.h`, `src/version.rc.in` (new); `ServiceHost`, `main.cpp`, `InputInjector`, `WebRtcSender`, `LoopbackServer`, `CMakeLists.txt`, `build.bat`, installer, release workflow, tests.
+- `vcam/` (submodule, own commit needed): `include/release_updater.h` (new), `src/lancam_setup.cpp`, installer.
+- Server and pages: `server.js` (`/api/component-releases`), `component-versions.js` (new), `sender.js`, `sender.html`, `viewer.js`, `style.css`; `tests/component-versions.test.js` (new).
+- Not verified: a real installation and update (needs administrator rights), and Windows 11.
+- Released as 1.0.50 in all three repositories.
+- Next recommended: the open items of P4.35.
+
+## Modified files (2026-12-28: ADR-061 super admin, ADR-062 themes)
+
+- New: `src/server/super-admin.js`, `src/server/visitor-log.js`, `src/public/admin.html`, `src/public/js/admin.js`, `src/public/js/super-admin-session.js`, `src/public/js/theme.js`, `theme-boot.js`, `theme-texts.js`, `src/public/css/themes.css`, `src/public/assets/hall-*.svg`, `icon-*.svg`, `tests/super-admin.test.js`, `tests/admin-page.test.js`, `tests/theme.test.js`.
+- Server: `config.js` (`SUPER_ADMIN_PASSWORD`), `server.js` (`/admin`, visitor log), `signaling.js` (admin state and actions, `room:expelled`), `rtsp-server.js` (reader count, close a room).
+- Pages: `index.html`, `sender.html`, `viewer.html`, `css/style.css`, `sender.js`, `viewer.js`, `chat.js`, `participants-roster.js`, `wallpaper.js`, `ui-utils.js`, `keyboard-capture.js`, icons. Write new texts normally inside `themeText()` (architecture section 28). Most tests run with the default theme and expect the Slytherin wording.
+- `tests/mjpeg.test.js` "the phone stops uploading while a viewer page feeds the virtual camera ..." also fails on the code before this change (timing).
+- Next recommended: the live checks of P4.33 and P4.34.
 
 ## Modified files (2026-12-25: ADR-060 typing and touch on phones)
 

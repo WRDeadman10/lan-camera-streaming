@@ -763,3 +763,28 @@ flowchart LR
 - Automatic local clipboard reads run only where the browser grants silent reads after one permission: Chromium (`navigator.permissions.query({ name: 'clipboard-read' })` resolves to `granted` or `prompt`). Firefox and Safari show a paste prompt on every programmatic read, and touch-primary devices (phones, tablets) do the same, so there the viewer only receives host content (best-effort write) and never polls its own clipboard.
 - **Paste-time sync:** pressing a paste shortcut (Ctrl/Cmd+V, Shift+Insert) while control is active first syncs the local clipboard: the viewer holds that key and every later event in order, reads the local clipboard, sends it if changed, waits until the transfer is on the wire (or 4 s), then releases the queued events, so the host never pastes stale content.
 - On `http://<LAN IP>` (not a secure context) `navigator.clipboard` is missing: receiving falls back to a hidden-textarea copy that needs a user gesture, and the viewer cannot read its own clipboard. The guide recommends `https://` or `http://localhost` for full sync.
+
+## 27. Super Admin (ADR-061)
+
+- **Files:** `src/server/super-admin.js` (password, sessions, namespace), `src/server/visitor-log.js`, actions and state in `src/server/signaling.js`; `src/public/admin.html`, `js/admin.js`, `js/super-admin-session.js`.
+- **Namespace `/admin`:** `handshake.auth` is `{ password }` or `{ token }`. A refusal arrives as `connect_error` with `data.code`: `NOT_CONFIGURED`, `AUTH_REQUIRED`, `WRONG_PASSWORD` or `LOCKED_OUT` (with `retryAfterSeconds`).
+- **Server -> page:** `admin:session { token }`, `admin:state` (at once, every 2 s and after every action), `admin:session-expired`.
+- **Page -> server (acknowledged with `{ success, error }`):** `admin:enter-room { roomId }` (answer has `mediaMode` and `accessPin`), `admin:kick { socketId }`, `admin:close-room { roomId }`, `admin:end-control { roomId }`; `admin:logout` without an answer. The token is checked again for every action.
+- **Default namespace:** `room:join` takes an optional `adminToken`. A valid one gives the fixed name and `isSuperAdmin` in `room:participants`; it never replaces the PIN. `room:expelled { reason: 'kicked' | 'room-closed', roomId }` comes before the server closes the connection; clients must not reconnect by themselves then.
+- **Closing a room** also ends its MJPEG and RTSP readers.
+
+## 28. Themes (ADR-062)
+
+- **`js/theme-boot.js`** runs in the page head and sets `data-theme` on the root element before the first paint. In a house theme the page stays hidden until `theme.js` has replaced the wording (2 seconds at most).
+- **`js/theme.js`:** `themeText(text, ...values)`, `getTheme()`, `getThemeNicknames()`, `getThemeAsset(name)` and the list in the header.
+- **`js/theme-texts.js`:** `WizardTexts` (normal text -> wizard text) and `Houses`. Placeholders: `{0}`, `{1}` for values, `{brand}`, `{sender}`, `{viewer}`, `{room}`, `{Room}`, `{start}` for the words of the house.
+- **New text:** write it normally, wrap it in `themeText()`, and add an entry only if it should differ. **New colour:** a variable in `:root` of `style.css` and in every block of `css/themes.css`.
+- **New house:** an entry in `Houses`, its name in `theme-boot.js`, a symbol in `theme.js`, a block in `themes.css`, and `assets/icon-<name>.svg` and `assets/hall-<name>.svg`.
+
+## 29. Automatic Updates (ADR-063)
+
+- **Shared code:** `remote-control-helper/include/ReleaseUpdater.h` and `vcam/include/release_updater.h` are the same file; change both.
+- **Steps:** `HEAD github.com/<repo>/releases/latest` -> tag from the redirect -> newer than the installed version? -> download into `<program folder>\update` (writable for administrators only) -> check product name, version and publisher -> wait until unused -> start the installer with `/VERYSILENT /AUTOUPDATE=1`.
+- **Helper:** `ServiceHost::UpdateLoop`; service control code 128 asks for a check; `InUseMarker` is held while there are viewers or recent input. `HELPER_VERSION` (CMake) is the version of the exe.
+- **Camera:** `lancam-setup.exe --update`, scheduled task "LAN Phone Camera Update" (SYSTEM; signed-in users may start it). The installed version is `DisplayVersion` of the installer.
+- **Making a release:** the version in `package.json` (or `LANCAM_VERSION`), the installer and the tag must be the same, so change the version before building. File names: `control-helper-setup.exe`, `lan-camera-setupv<version>.exe`. The release must be marked as the latest one.

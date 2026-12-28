@@ -179,7 +179,7 @@ test('leaving while the camera is still opening releases the camera and never jo
   await openCamera();
   assert.equal(fakeSocket.sentCount('room:join'), joinsBefore, 'the cancelled start must not become a sender');
   assert.equal(openedStreams.at(-1).track.readyState, 'ended', 'the camera is switched off');
-  assert.equal(element('btnStart').textContent, 'Start Streaming');
+  assert.equal(element('btnStart').textContent, 'Cast the Vision');
   assert.equal(element('btnStart').disabled, false);
 });
 
@@ -192,7 +192,7 @@ test('an answer that arrives after Stop does not bring the session back', async 
   join.acknowledge({ success: true, mediaMode: 'webrtc', hasPeer: false, senderToken: 'token-1' });
   await settle();
   assert.equal(fakeSocket.isSenderInRoom(), false);
-  assert.equal(element('statusText').textContent, 'Stopped');
+  assert.equal(element('statusText').textContent, 'Vision ended');
 });
 
 test('a download or app link (beforeunload without leaving) keeps the stream running, really leaving ends it', async () => {
@@ -230,7 +230,20 @@ test('a reload of the same tab may take its own room back; a wrong PIN is not re
   await settle();
   assert.equal(fakeSocket.sentCount('room:join'), joins);
   assert.equal(element('btnStart').disabled, false);
-  assert.equal(element('statusText').textContent, 'Stopped');
+  assert.equal(element('statusText').textContent, 'Vision ended');
+});
+
+test('a sender thrown out by the super admin stops, says why and does not come back by itself', async () => {
+  await startAndJoin();
+  const joins = fakeSocket.sentCount('room:join');
+  fakeSocket.handlers.get('room:expelled')({ reason: 'room-closed', roomId: 'life-room' });
+  await settle();
+  assert.equal(element('statusText').textContent, 'Chamber destroyed');
+  assert.match(element('errorAlert').textContent, /destroyed this chamber/);
+  assert.equal(element('btnStart').disabled, false);
+  assert.equal(fakeSocket.sentCount('room:join'), joins);
+  await startAndJoin();
+  assert.equal(fakeSocket.isSenderInRoom(), true, 'starting again by hand works');
 });
 
 test('leaving over HTTP long-polling says goodbye with a beacon, a WebSocket needs none', () => {

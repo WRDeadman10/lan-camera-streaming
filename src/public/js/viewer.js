@@ -12,6 +12,9 @@ import { calculateVideoRenderBox, translateScreenCoordinates } from './control-c
 import { ZoomController } from './zoom-controller.js';
 import { MobileRemoteController } from './mobile-control.js';
 import { getChatManager } from './chat.js';
+import { getSuperAdminToken } from './super-admin-session.js';
+import { themeText } from './theme.js';
+import { fetchLatestVersions } from './component-versions.js';
 import { renderRoster } from './participants-roster.js';
 import { KeyboardCaptureController, KeyboardCaptureState, describeKeyboardCapture } from './keyboard-capture.js';
 import { ClipboardCopyTimeoutMs, ClipboardMessageType, ClipboardPasteTimeoutMs, ClipboardShortcut, ClipboardSyncSession, PasteGate, createClipboardEnvironment, createClipboardTransport, createSubscribeMessage } from './clipboard-sync.js';
@@ -101,13 +104,15 @@ const autoControlPinInput = document.getElementById('autoControlPinInput');
 const btnToggleAutoControlPin = document.getElementById('btnToggleAutoControlPin');
 const btnToggleControlCred = document.getElementById('btnToggleControlCred');
 
-const ControlOffText = 'The sender has not turned on remote control. Ask them to enable Remote Desktop Control on the sender page.';
+const ControlOffText = themeText('The sender has not turned on remote control. Ask them to enable Remote Desktop Control on the sender page.');
 const ControlEndMessageMs = 6000;
 const ControlEndReasons = {
-  revoked_by_host: 'The sender ended your remote control.',
-  control_disabled: 'The sender turned off remote control.',
-  sender_disconnected: 'Remote control ended because the sender disconnected.',
+  revoked_by_host: themeText('The sender ended your remote control.'),
+  control_disabled: themeText('The sender turned off remote control.'),
+  sender_disconnected: themeText('Remote control ended because the sender disconnected.'),
   camera_switched: 'Remote control ended because another camera was selected.',
+  expelled: themeText('Remote control ended because you were removed from the room.'),
+  revoked_by_admin: themeText('The super admin ended your remote control.'),
   not_resumed: 'Remote control ended with the lost connection. Request it again to continue.'
 };
 const HostHelperDownText = 'The control helper on the remote PC is not answering. Your mouse and keyboard have no effect until it is back.';
@@ -205,7 +210,7 @@ function showViewerError(msg) {
   const btnOverlayJoin = document.getElementById('btnOverlayJoin');
   if (btnOverlayJoin) {
     btnOverlayJoin.disabled = false;
-    btnOverlayJoin.textContent = '▶ Join Stream';
+    btnOverlayJoin.textContent = themeText('▶ Join Stream');
   }
 }
 
@@ -239,7 +244,7 @@ function setSidebarVisible(isVisible) {
 function setReconnectBusy(isBusy) {
   if (btnOverlayReconnect) {
     btnOverlayReconnect.disabled = isBusy;
-    btnOverlayReconnect.textContent = isBusy ? 'Connecting...' : 'Reconnect Stream';
+    btnOverlayReconnect.textContent = isBusy ? themeText('Connecting...') : themeText('Reconnect Stream');
   }
 }
 
@@ -279,9 +284,9 @@ function showOverlay(title, subtitle) {
 
 function showWaitingOverlay(isSenderPresent) {
   if (isSenderPresent) {
-    openOverlay('Connecting to the sender...', `You are in room "${currentRoomId}".`, 'waiting');
+    openOverlay(themeText('Connecting to the sender...'), themeText('You are in room "{0}".', currentRoomId), 'waiting');
   } else {
-    openOverlay('Waiting for the sender', `You are in room "${currentRoomId}". The picture appears by itself when the sender starts.`, 'waiting');
+    openOverlay(themeText('Waiting for the sender'), themeText('You are in room "{0}". The picture appears by itself when the sender starts.', currentRoomId), 'waiting');
   }
 }
 
@@ -426,7 +431,7 @@ function handleVcamEvent(event) {
     showVcamStatus(`Webcam paused for ${event.seconds} s`);
     logDiagnostic(`[VCAM] Too many wrong PINs from this network. The virtual camera continues in ${event.seconds} s.`, 'WARN');
   } else if (event.type === 'rejected') {
-    showVcamStatus('Webcam stopped: the server refused the frames. Join the room again.');
+    showVcamStatus(themeText('Webcam stopped: the server refused the frames. Join the room again.'));
     logDiagnostic(`[VCAM] The server keeps rejecting virtual camera frames (HTTP ${event.status}). Check the Access PIN and Room ID.`, 'ERROR');
   } else if (event.type === 'failed') {
     showVcamStatus('Webcam stopped: this browser cannot send frames in the background. Use a current Chrome or Edge.');
@@ -454,7 +459,7 @@ if (btnSetWebcam) {
     const pin = (accessPinInput && accessPinInput.value.trim()) || rememberedPin || '123456';
 
     if (!roomId) {
-      showViewerError('Please join or enter a Room ID first.');
+      showViewerError(themeText('Please join or enter a Room ID first.'));
       return;
     }
 
@@ -487,11 +492,16 @@ if (btnSetWebcam) {
     hiddenIframe.src = deeplink;
 
     logDiagnostic('[VCAM] Webcam room saved. Choose "LAN Phone Camera" in the Windows Camera app, Teams, Zoom, Chrome, OBS or Unity (reopen the app if it was already open).', 'INFO');
-    copyTextToClipboard(deeplink, btnSetWebcam, '✓ Webcam room saved');
+    copyTextToClipboard(deeplink, btnSetWebcam, themeText('✓ Webcam room saved'));
   });
 }
 
 if (btnDownloadDriver) {
+  fetchLatestVersions().then(({ driver }) => {
+    if (driver) {
+      btnDownloadDriver.textContent = `Download Driver ${driver}`;
+    }
+  });
   btnDownloadDriver.addEventListener('click', (event) => {
     event.preventDefault();
     let downloadIframe = document.getElementById('lancam-download-frame');
@@ -520,7 +530,7 @@ const roomParam = urlParams.get('room');
 if (roomParam) {
   roomIdInput.value = roomParam;
   if (roomHintBadge) {
-    roomHintBadge.textContent = `Room: ${roomParam}`;
+    roomHintBadge.textContent = themeText('Room: {0}', roomParam);
     roomHintBadge.style.display = 'inline-block';
   }
 }
@@ -576,7 +586,7 @@ function showJoinRefusal(code, message) {
     if (advancedSection) {
       advancedSection.open = true;
     }
-    showViewerError('This room uses the other Transport Mode. Change it under Advanced Settings and join again.');
+    showViewerError(themeText('This room uses the other Transport Mode. Change it under Advanced Settings and join again.'));
   } else {
     showViewerError(message);
   }
@@ -614,10 +624,10 @@ function showJoinedState(hasPeer) {
     showWaitingOverlay(hasPeer);
   }
   if (hasPeer) {
-    updateStatus(currentMediaMode === 'tunnel-relay' ? 'waiting' : 'connecting', 'Connecting to sender...');
+    updateStatus(currentMediaMode === 'tunnel-relay' ? 'waiting' : 'connecting', themeText('Connecting to sender...'));
     logDiagnostic(currentMediaMode === 'tunnel-relay' ? 'Sender is present in room, waiting for binary tunnel video frames.' : 'Sender is present in room, waiting for WebRTC offer.');
   } else {
-    updateStatus('waiting', currentMediaMode === 'tunnel-relay' ? 'Waiting for Sender (Tunnel Mode)...' : 'Waiting for Sender...');
+    updateStatus('waiting', currentMediaMode === 'tunnel-relay' ? themeText('Waiting for Sender (Tunnel Mode)...') : themeText('Waiting for Sender...'));
     logDiagnostic('Room joined. Waiting for sender to connect.');
   }
 }
@@ -634,7 +644,7 @@ async function joinRoom() {
     return;
   }
   if (!roomId) {
-    showViewerError('Please enter the Room ID.');
+    showViewerError(themeText('Please enter the Room ID.'));
     return;
   }
 
@@ -642,11 +652,11 @@ async function joinRoom() {
   const overlayJoinBtn = document.getElementById('btnOverlayJoin');
   if (overlayJoinBtn) {
     overlayJoinBtn.disabled = true;
-    overlayJoinBtn.textContent = '⏳ Connecting...';
+    overlayJoinBtn.textContent = themeText('⏳ Connecting...');
   }
   setReconnectBusy(true);
   currentMediaMode = mediaModeSelect ? mediaModeSelect.value : 'webrtc';
-  updateStatus('connecting', 'Connecting to server...');
+  updateStatus('connecting', themeText('Connecting to server...'));
   logDiagnostic(`Connecting to signaling server for room "${roomId}" [mode: ${currentMediaMode}]...`);
 
   if (!socket) {
@@ -660,7 +670,7 @@ async function joinRoom() {
   resumableControllerToken = null;
 
   // Without a deadline a connection that dropped at this moment left the button on "Connecting..." for good.
-  socket.timeout(JoinTimeoutMs).emit('room:join', { roomId, role: 'viewer', pin, mediaMode: currentMediaMode, displayName: getChatManager().username }, async (timeoutError, response) => {
+  socket.timeout(JoinTimeoutMs).emit('room:join', { roomId, role: 'viewer', pin, mediaMode: currentMediaMode, displayName: getChatManager().username, adminToken: getSuperAdminToken() }, async (timeoutError, response) => {
     if (timeoutError || !response || !response.success) {
       const code = !timeoutError && response ? response.code : null;
       const errMsg = !timeoutError && response ? response.error : 'The server did not answer. Check the connection and try again.';
@@ -670,9 +680,9 @@ async function joinRoom() {
       if (isViewerSessionActive && isTerminalJoinRefusal(code) && !isWebRtcConnected()) {
         returnToJoinForm(code);
       } else {
-        showJoinRefusal(code, code === 'INVALID_PIN' ? 'Wrong access PIN. Enter the PIN shown on the sender page.' : errMsg);
+        showJoinRefusal(code, code === 'INVALID_PIN' ? themeText('Wrong access PIN. Enter the PIN shown on the sender page.') : errMsg);
       }
-      updateStatus('disconnected', 'Join Failed');
+      updateStatus('disconnected', themeText('Join Failed'));
       return;
     }
 
@@ -686,7 +696,7 @@ async function joinRoom() {
     logDiagnostic(`Joined room "${roomId}" successfully [mode: ${response.mediaMode}].`);
     if (overlayJoinBtn) {
       overlayJoinBtn.disabled = false;
-      overlayJoinBtn.textContent = '▶ Join Stream';
+      overlayJoinBtn.textContent = themeText('▶ Join Stream');
     }
     getChatManager().setSocket(socket);
     getChatManager().setRoom(roomId, 'viewer');
@@ -711,7 +721,7 @@ async function joinRoom() {
       viewerSessionActivePanel.style.display = 'block';
     }
     if (activeViewerRoomVal) {
-      activeViewerRoomVal.textContent = `Room: ${roomId}`;
+      activeViewerRoomVal.textContent = themeText('Room: {0}', roomId);
     }
 
     updateVitals({ fps: null, resolution: null, path: currentMediaMode === 'tunnel-relay' ? 'tunnel-relay' : null, rtt: null });
@@ -758,8 +768,8 @@ function rejoinRoomAsViewer() {
   }
   const roomId = currentRoomId;
   logDiagnostic(`[AutoReconnect] Viewer socket reconnected. Rejoining room "${roomId}"...`, 'INFO');
-  updateStatus('connecting', 'Rejoining room...');
-  socket.timeout(JoinTimeoutMs).emit('room:join', { roomId, role: 'viewer', pin: activeViewerPin, mediaMode: currentMediaMode, displayName: getChatManager().username }, (timeoutError, response) => {
+  updateStatus('connecting', themeText('Rejoining room...'));
+  socket.timeout(JoinTimeoutMs).emit('room:join', { roomId, role: 'viewer', pin: activeViewerPin, mediaMode: currentMediaMode, displayName: getChatManager().username, adminToken: getSuperAdminToken() }, (timeoutError, response) => {
     if (!isViewerSessionActive || currentRoomId !== roomId) {
       return;
     }
@@ -770,13 +780,13 @@ function rejoinRoomAsViewer() {
         // Asking again can never work, and wrong PINs count towards the lockout of everyone behind this address.
         logDiagnostic(`[AutoReconnect] Rejoin refused: ${errMsg}.`, 'WARN');
         if (isWebRtcConnected()) {
-          updateStatus('live', 'Live Feed');
+          updateStatus('live', themeText('Live Feed'));
           startStatsPolling();
           resumableControllerToken = null;
           exitAutoFullscreen(); // the message below is outside the picture
           showViewerError(code === 'INVALID_PIN'
-            ? 'The access PIN has changed. The picture still works; to use the room again, leave and join with the new PIN.'
-            : 'This room now uses the other Transport Mode. Leave, change it under Advanced Settings and join again.');
+            ? themeText('The access PIN has changed. The picture still works; to use the room again, leave and join with the new PIN.')
+            : themeText('This room now uses the other Transport Mode. Leave, change it under Advanced Settings and join again.'));
         } else {
           returnToJoinForm(code);
         }
@@ -854,6 +864,8 @@ function setupSocketListeners() {
     const rosterList = document.getElementById('rosterList');
     const rosterCount = document.getElementById('rosterCount');
     const viewerCount = renderRoster(rosterList, payload, socket.id, 'viewer');
+    const ownEntry = payload && Array.isArray(payload.viewers) ? payload.viewers.find((entry) => entry.id === socket.id) : null;
+    getChatManager().setReservedName(ownEntry && ownEntry.isSuperAdmin ? themeText('Super Admin') : '');
     if (rosterCount) {
       rosterCount.textContent = String(sendersInRoom + viewerCount);
     }
@@ -863,12 +875,24 @@ function setupSocketListeners() {
     setSidebarVisible(true);
   });
 
+  socket.on('room:expelled', (data) => {
+    const isRoomClosed = Boolean(data && data.reason === 'room-closed');
+    logDiagnostic(isRoomClosed ? '[ROOM] The super admin closed this room.' : '[ROOM] The super admin removed this viewer.', 'WARN');
+    const expelledSocket = socket;
+    leaveRoom();
+    expelledSocket.off(); // else the closed connection would look like a network failure and join again
+    expelledSocket.disconnect();
+    socket = null;
+    updateStatus('disconnected', themeText(isRoomClosed ? 'Room closed' : 'Removed'));
+    showViewerError(themeText(isRoomClosed ? 'The super admin closed this room.' : 'The super admin removed you from this room.'));
+  });
+
   socket.on('peer:joined', (data) => {
     logDiagnostic(`Sender joined (${data.peerId}) [mode: ${data.mediaMode || currentMediaMode}].`);
     isSenderStopped = false;
     isSenderGone = false;
     if (!isWebRtcConnected() && !isTunnelActive()) { // else another studio camera joined next to the one on screen
-      updateStatus(currentMediaMode === 'tunnel-relay' ? 'waiting' : 'connecting', 'Connecting to sender...');
+      updateStatus(currentMediaMode === 'tunnel-relay' ? 'waiting' : 'connecting', themeText('Connecting to sender...'));
       showWaitingOverlay(true);
     }
   });
@@ -939,7 +963,7 @@ function setupSocketListeners() {
   socket.on('control:revoked', (data) => {
     if (isControlActive) {
       releaseControlLocally();
-      showControlEnded((data && ControlEndReasons[data.reason]) || 'Remote control was ended by the sender.');
+      showControlEnded((data && ControlEndReasons[data.reason]) || themeText('Remote control was ended by the sender.'));
       logDiagnostic(`[CONTROL] Control lease revoked: ${data && data.reason ? data.reason : 'Revoked by host'}`, 'WARN');
     }
   });
@@ -957,7 +981,7 @@ function setupSocketListeners() {
 
     if (tunnelStartTime === 0) {
       tunnelStartTime = Date.now();
-      updateStatus('live', 'Live (zrok Tunnel Relay)');
+      updateStatus('live', themeText('Live (zrok Tunnel Relay)'));
       hideOverlay();
       startTunnelViewerStats();
     }
@@ -1020,7 +1044,7 @@ function createViewerPeer(iceServers, senderId) {
           return;
         }
         if (isWebRtcConnected()) {
-          updateStatus('live', 'Live Feed');
+          updateStatus('live', themeText('Live Feed'));
         }
         logDiagnostic('[MEDIA] Playback started successfully.', 'INFO');
       });
@@ -1030,7 +1054,7 @@ function createViewerPeer(iceServers, senderId) {
       followDirectControlPath(state);
       if (state === 'connected') {
         hideOverlay();
-        updateStatus('live', 'Live Feed');
+        updateStatus('live', themeText('Live Feed'));
         startStatsPolling();
         startPlayback();
       } else if ((state === 'disconnected' || state === 'failed') && isSenderStopped) {
@@ -1038,15 +1062,15 @@ function createViewerPeer(iceServers, senderId) {
       } else if ((state === 'disconnected' || state === 'failed') && isSenderGone) {
         // The sender left the room while only the direct connection was still up.
         clearSenderMedia();
-        updateStatus('waiting', 'Waiting for Sender...');
+        updateStatus('waiting', themeText('Waiting for Sender...'));
         showWaitingOverlay(false);
       } else if (state === 'disconnected') {
         updateStatus('disconnected', 'Connection Interrupted');
         stopStatsPolling();
         showDisconnectOverlay('Connection Interrupted', {
           severity: 'warn',
-          reason: 'The media connection to the sender was interrupted.',
-          hint: 'The sender is still online but the direct video path dropped. This often heals automatically within a few seconds — wait before reconnecting.',
+          reason: themeText('The media connection to the sender was interrupted.'),
+          hint: themeText('The sender is still online but the direct video path dropped. This often heals automatically within a few seconds — wait before reconnecting.'),
           techPoints: [
             'WebRTC peer connection state: disconnected',
             'ICE keepalive packets stopped arriving — likely a transient network hiccup',
@@ -1058,15 +1082,15 @@ function createViewerPeer(iceServers, senderId) {
         updateStatus('error', 'Connection Failed');
         showDisconnectOverlay('Connection Failed', {
           severity: 'error',
-          reason: 'Could not establish a direct video path to the sender.',
-          hint: 'This device and the sender cannot reach each other directly. Connect both to the same Wi-Fi, or set Advanced Settings > Transport Mode to Fallback on both.',
+          reason: themeText('Could not establish a direct video path to the sender.'),
+          hint: themeText('This device and the sender cannot reach each other directly. Connect both to the same Wi-Fi, or set Advanced Settings > Transport Mode to Fallback on both.'),
           techPoints: [
             'WebRTC peer connection state: failed',
             'ICE negotiation exhausted all candidate pairs without finding a working path',
             'Cause 1: Router AP/client isolation or guest network blocks direct device traffic',
-            'Cause 2: Windows Firewall on the sender PC blocks inbound UDP (Wi-Fi profile set to Public)',
-            'Cause 3: A VPN or virtual adapter on the sender hides its real LAN IP address',
-            'Cause 4: Sender and viewer are on different networks with no TURN relay (add TURN_SERVERS to .env)',
+            themeText('Cause 2: Windows Firewall on the sender PC blocks inbound UDP (Wi-Fi profile set to Public)'),
+            themeText('Cause 3: A VPN or virtual adapter on the sender hides its real LAN IP address'),
+            themeText('Cause 4: Sender and viewer are on different networks with no TURN relay (add TURN_SERVERS to .env)'),
             'Last resort: switch Transport Mode to Fallback (zrok) on both sides'
           ]
         });
@@ -1118,7 +1142,7 @@ function createViewerPeer(iceServers, senderId) {
       return; // Ignore WebRTC offers when in tunnel-relay mode
     }
     logDiagnostic('[SDP] Received WebRTC offer from sender. Creating answer...', 'INFO');
-    updateStatus('connecting', 'Negotiating connection...');
+    updateStatus('connecting', themeText('Negotiating connection...'));
 
     const iceServers = await fetchIceServers();
     if (!isViewerSessionActive) {
@@ -1164,14 +1188,14 @@ function createViewerPeer(iceServers, senderId) {
     logDiagnostic(`[ROOM] Stream state update: ${data.state}`, 'INFO');
     if (data.state === 'stopped') {
       isSenderStopped = true;
-      updateStatus('stopped', 'Stream Stopped by Sender');
-      showDisconnectOverlay('Stream Stopped', {
+      updateStatus('stopped', themeText('Stream Stopped by Sender'));
+      showDisconnectOverlay(themeText('Stream Stopped'), {
         severity: 'warn',
-        reason: 'The sender stopped the stream on purpose.',
+        reason: themeText('The sender stopped the stream on purpose.'),
         hint: 'The picture comes back by itself when they start again.',
         techPoints: [
-          'Event: stream:state = stopped — sender emitted an explicit stop signal',
-          'The sender left the room and joins it again with the next start',
+          themeText('Event: stream:state = stopped — sender emitted an explicit stop signal'),
+          themeText('The sender left the room and joins it again with the next start'),
           'Use Reconnect Stream to re-join and wait for the next broadcast'
         ]
       });
@@ -1179,10 +1203,10 @@ function createViewerPeer(iceServers, senderId) {
       isSenderStopped = false;
       // Signaling-only event: it must not claim "live" before the media connection is up or a tunnel frame arrived.
       if (isTunnelActive()) {
-        updateStatus('live', 'Live Feed');
+        updateStatus('live', themeText('Live Feed'));
         hideOverlay();
       } else if (isWebRtcConnected()) {
-        updateStatus('live', 'Live Feed');
+        updateStatus('live', themeText('Live Feed'));
         hideOverlay();
         startPlayback();
       }
@@ -1225,7 +1249,7 @@ function createViewerPeer(iceServers, senderId) {
     if (connectedSenderId && data && data.peerId && data.peerId !== connectedSenderId) {
       logDiagnostic('[ROOM] Another studio camera left the room; the current picture is not affected.', 'INFO');
       if (isSenderStopped && isWebRtcConnected()) {
-        updateStatus('live', 'Live Feed'); // it was that camera that stopped, so take its message off the picture
+        updateStatus('live', themeText('Live Feed')); // it was that camera that stopped, so take its message off the picture
         hideOverlay();
       }
       isSenderStopped = false;
@@ -1243,7 +1267,7 @@ function createViewerPeer(iceServers, senderId) {
       isHostHelperDown = false;
       isSenderStopped = false;
       isSenderGone = false;
-      updateStatus('connecting', 'Sender is reconnecting...');
+      updateStatus('connecting', themeText('Sender is reconnecting...'));
       showWaitingOverlay(true);
       return;
     }
@@ -1260,16 +1284,16 @@ function createViewerPeer(iceServers, senderId) {
     if (isSenderStopped) {
       return; // "Stream Stopped" is on screen and explains more than "disconnected"
     }
-    updateStatus('waiting', 'Sender Left. Waiting...');
-    showDisconnectOverlay('Sender Disconnected', {
+    updateStatus('waiting', themeText('Sender Left. Waiting...'));
+    showDisconnectOverlay(themeText('Sender Disconnected'), {
       severity: 'warn',
-      reason: 'The sender left or lost connection to the server.',
-      hint: 'This happens when the sender closes the page, reloads, changes network, or their internet drops. They may reconnect automatically within seconds.',
+      reason: themeText('The sender left or lost connection to the server.'),
+      hint: themeText('This happens when the sender closes the page, reloads, changes network, or their internet drops. They may reconnect automatically within seconds.'),
       techPoints: [
-        'Event: peer:left — sender socket disconnected from signaling server',
+        themeText('Event: peer:left — sender socket disconnected from signaling server'),
         'Possible causes: browser tab closed, page reload, network interface change, VPN connect/disconnect',
-        'If using screen share over RDC: closing or changing the VPN on the sender machine is a common cause',
-        'Sender has auto-rejoin; if streaming is still active on their side they should reconnect automatically'
+        themeText('If using screen share over RDC: closing or changing the VPN on the sender machine is a common cause'),
+        themeText('Sender has auto-rejoin; if streaming is still active on their side they should reconnect automatically')
       ]
     });
   });
@@ -1282,7 +1306,7 @@ function createViewerPeer(iceServers, senderId) {
   socket.on('connect', () => {
     logDiagnostic(`[SOCKET] Connected to signaling server (ID: ${socket.id})`, 'INFO');
     if (!isViewerSessionActive && !btnJoin.disabled) {
-      updateStatus('disconnected', 'Disconnected');
+      updateStatus('disconnected', themeText('Disconnected'));
     }
     rejoinRoomAsViewer();
   });
@@ -1454,9 +1478,9 @@ function leaveRoom() {
     }
   }
   copyJoinFieldsToOverlay();
-  showOverlay('Stream Inactive', leftRoom
-    ? `You left room "${leftRoom}". Join again or enter another room.`
-    : 'Enter the Room ID and click Join Stream to watch live');
+  showOverlay(themeText('Stream Inactive'), leftRoom
+    ? themeText('You left room "{0}". Join again or enter another room.', leftRoom)
+    : themeText('Enter the Room ID and click Join Stream to watch live'));
   const rosterCard = document.getElementById('rosterCard');
   if (rosterCard) {
     rosterCard.style.display = 'none';
@@ -1480,7 +1504,7 @@ function leaveRoom() {
 
   btnJoin.disabled = false;
   btnLeave.disabled = true;
-  updateStatus('disconnected', 'Disconnected');
+  updateStatus('disconnected', themeText('Disconnected'));
   logDiagnostic('Left room.');
 }
 
@@ -1753,9 +1777,9 @@ function updateAudioButton() {
   const stream = remoteVideo.srcObject;
   const hasNoAudio = currentMediaMode === 'tunnel-relay' || Boolean(stream && stream.getAudioTracks().length === 0);
   const isSoundOn = !hasNoAudio && !remoteVideo.muted;
-  const label = hasNoAudio ? 'The sender has no audio' : (isSoundOn ? 'Mute sound' : 'Unmute sound');
+  const label = hasNoAudio ? themeText('The sender has no audio') : (isSoundOn ? themeText('Mute sound') : themeText('Unmute sound'));
   btnHudAudio.disabled = hasNoAudio;
-  btnHudAudio.style.color = isSoundOn ? '#10b981' : 'inherit';
+  btnHudAudio.style.color = isSoundOn ? 'var(--tone-ok)' : 'inherit';
   btnHudAudio.title = label;
   btnHudAudio.setAttribute('aria-label', label);
   const wavesIcon = document.getElementById('audioWavesIcon');
@@ -1791,7 +1815,7 @@ if (btnPushToTalk) {
         btnPushToTalk.style.color = 'inherit';
       }, 1000);
     } else {
-      showViewerError('Join a live room before sending intercom chime.');
+      showViewerError(themeText('Join a live room before sending intercom chime.'));
     }
   });
 }
@@ -1850,7 +1874,7 @@ if (btnHudRecord && remoteVideo) {
           showToast('Nothing to record yet', 'warn');
         }
       } else {
-        showViewerError('Join a live room before starting recording.');
+        showViewerError(themeText('Join a live room before starting recording.'));
       }
     }
   });
@@ -1952,9 +1976,9 @@ function updateControlUIState() {
 
   if (isControlActive) {
     if (viewerControlStatusBadge) {
-      viewerControlStatusBadge.textContent = 'Controlling';
-      viewerControlStatusBadge.style.background = 'rgba(16, 185, 129, 0.2)';
-      viewerControlStatusBadge.style.color = 'var(--accent-emerald)';
+      viewerControlStatusBadge.textContent = themeText('Controlling');
+      viewerControlStatusBadge.style.background = 'rgba(var(--rgb-ok), 0.2)';
+      viewerControlStatusBadge.style.color = 'var(--tone-ok)';
     }
     if (viewerControlInactiveState) {
       viewerControlInactiveState.style.display = 'none';
@@ -1965,7 +1989,7 @@ function updateControlUIState() {
   } else if (isHostControlEnabled) {
     if (viewerControlStatusBadge) {
       viewerControlStatusBadge.textContent = 'Available';
-      viewerControlStatusBadge.style.background = 'rgba(56, 189, 248, 0.2)';
+      viewerControlStatusBadge.style.background = 'rgba(var(--rgb-focus), 0.2)';
       viewerControlStatusBadge.style.color = 'var(--accent-cyan)';
     }
     if (viewerControlInactiveState) {
@@ -1975,12 +1999,12 @@ function updateControlUIState() {
       viewerControlActiveState.style.display = 'none';
     }
     if (viewerControlHelpText) {
-      viewerControlHelpText.textContent = 'The sender allows remote control. Click below to enter the Control PIN or the permanent password.';
+      viewerControlHelpText.textContent = themeText('The sender allows remote control. Click below to enter the Control PIN or the permanent password.');
       viewerControlHelpText.style.color = 'var(--text-secondary)';
     }
   } else {
     if (viewerControlStatusBadge) {
-      viewerControlStatusBadge.textContent = 'Off on sender';
+      viewerControlStatusBadge.textContent = themeText('Off on sender');
       viewerControlStatusBadge.style.background = 'rgba(255, 255, 255, 0.1)';
       viewerControlStatusBadge.style.color = 'var(--text-muted)';
     }
@@ -2001,7 +2025,7 @@ function updateControlUIState() {
     btnHudControl.style.color = isControlActive ? 'var(--accent-cyan)' : 'inherit';
     btnHudControl.title = isControlActive
       ? 'Active Remote Desktop Control (Click to Release)'
-      : (isHostControlEnabled ? 'Request Remote Desktop Control (Ready)' : 'Remote Desktop Control (Off on sender)');
+      : (isHostControlEnabled ? 'Request Remote Desktop Control (Ready)' : themeText('Remote Desktop Control (Off on sender)'));
   }
   if (hudControlPill) {
     hudControlPill.style.display = isControlActive ? 'inline-flex' : 'none';
@@ -2031,7 +2055,7 @@ function refreshControlModalStatus() {
 
 function openControlModal() {
   if (!isViewerSessionActive || !currentRoomId) {
-    showViewerError('Join a live room first to request remote desktop control.');
+    showViewerError(themeText('Join a live room first to request remote desktop control.'));
     return;
   }
   if (controlCredentialInput && autoControlPinInput && autoControlPinInput.value.trim() && !controlCredentialInput.value) {
@@ -2066,7 +2090,7 @@ function submitControlRequest(credentialOverride = null) {
   }
 
   if (controlModalStatus) {
-    controlModalStatus.textContent = 'Authenticating...';
+    controlModalStatus.textContent = themeText('Authenticating...');
     controlModalStatus.style.color = 'var(--text-secondary)';
   }
 
@@ -2826,7 +2850,7 @@ if (initRoom) {
     roomIdInput.value = initRoom;
   }
   if (roomHintBadge) {
-    roomHintBadge.textContent = `Room: ${initRoom}`;
+    roomHintBadge.textContent = themeText('Room: {0}', initRoom);
     roomHintBadge.style.display = 'inline-flex';
   }
 }
@@ -2961,7 +2985,7 @@ function setupDevModeGating() {
   if (devToolsSection && isDev) {
     devToolsSection.style.display = 'block';
     if (btnToggleDevMode) {
-      btnToggleDevMode.textContent = '⚙ Hide Developer Diagnostics';
+      btnToggleDevMode.textContent = themeText('⚙ Hide Developer Diagnostics');
     }
   }
 
@@ -2969,7 +2993,7 @@ function setupDevModeGating() {
     btnToggleDevMode.addEventListener('click', () => {
       const isCurrentlyShown = devToolsSection.style.display !== 'none';
       devToolsSection.style.display = isCurrentlyShown ? 'none' : 'block';
-      btnToggleDevMode.textContent = isCurrentlyShown ? '⚙ Developer Diagnostics' : '⚙ Hide Developer Diagnostics';
+      btnToggleDevMode.textContent = isCurrentlyShown ? themeText('⚙ Developer Diagnostics') : themeText('⚙ Hide Developer Diagnostics');
       try {
         localStorage.setItem('lancam_dev_mode', isCurrentlyShown ? 'false' : 'true');
       } catch (_) {}

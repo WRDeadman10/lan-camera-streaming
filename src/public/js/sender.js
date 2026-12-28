@@ -13,6 +13,8 @@ import { getRecommendedBitrateHints, isQualityMode, readVideoBitrateParams } fro
 import { classifyEncoder } from './encoder-info.js';
 import { formatSenderStats } from './sender-stats.js';
 import { getChatManager } from './chat.js';
+import { themeText } from './theme.js';
+import { fetchLatestVersions, isUpdateAvailable } from './component-versions.js';
 import { renderRoster } from './participants-roster.js';
 import { setupMdnsWarningAndGuidance } from './mdns-detector.js';
 import { HelperStoredPortKey, HelperTransport } from './helper-transport.js';
@@ -193,7 +195,7 @@ if (encoderPreferenceSelect) {
     }
     logDiagnostic(`[ENCODER] Video encoder preference set to "${encoderPreferenceSelect.value}". Applies to the next viewer connection.`, 'INFO');
     if (isStreamingActive()) {
-      showInfo('The video encoder applies to the next viewer that connects.', 3500);
+      showInfo(themeText('The video encoder applies to the next viewer that connects.'), 3500);
     }
   });
 }
@@ -419,10 +421,10 @@ function rememberSenderToken(roomId, token) {
 
 // Join refusals that a retry can never fix. Retrying a wrong PIN every 3 s also locked out everyone behind the same address.
 const PermanentJoinErrors = new Map([
-  ['SENDER_BUSY', 'Another sender is already streaming in this room. It can be a page on another device, or the background screen service of a PC, which shows no window. Stop it there, or use a different Room ID.'],
-  ['INVALID_PIN', 'Wrong access PIN. Correct it and press Start again.'],
-  ['INVALID_ROOM_ID', 'Invalid Room ID. Use 3-32 letters, digits, "-" or "_".'],
-  ['MODE_MISMATCH', 'Viewers are waiting in this room with another Transport Mode. Select the same mode, or use a different Room ID.']
+  ['SENDER_BUSY', themeText('Another sender is already streaming in this room. It can be a page on another device, or the background screen service of a PC, which shows no window. Stop it there, or use a different Room ID.')],
+  ['INVALID_PIN', themeText('Wrong access PIN. Correct it and press Start again.')],
+  ['INVALID_ROOM_ID', themeText('Invalid Room ID. Use 3-32 letters, digits, "-" or "_".')],
+  ['MODE_MISMATCH', themeText('Viewers are waiting in this room with another Transport Mode. Select the same mode, or use a different Room ID.')]
 ]);
 
 /**
@@ -645,7 +647,7 @@ function renderBackgroundScreenNotice(nativeStream) {
     return;
   }
   const isShown = Boolean(nativeScreenServiceRunning && !isStreamingRequested);
-  const room = nativeStream && nativeStream.roomId ? ` in room "${nativeStream.roomId}"` : '';
+  const room = nativeStream && nativeStream.roomId ? themeText(' in room "{0}"', nativeStream.roomId) : '';
   text.textContent = isShown ? `This PC is streaming its screen in the background${room}. It keeps running when this page is closed.` : '';
   notice.classList.toggle('visible', isShown);
 }
@@ -825,9 +827,44 @@ function handleHelperStatusFrame(frame) {
   }
 }
 
+const helperUpdateNotice = document.getElementById('controlHelperUpdate');
+const helperUpdateText = document.getElementById('controlHelperUpdateText');
+
+const LastHelperWithoutVersion = '1.0.48'; // later ones report their version and update themselves
+
+function hideHelperUpdate() {
+  if (helperUpdateNotice) {
+    helperUpdateNotice.style.display = 'none';
+  }
+}
+
+/** Offers the installer when the helper that runs on this PC is older than the latest release. */
+async function showHelperUpdate() {
+  const installed = helperTransport.lastHealth ? helperTransport.lastHealth.version : undefined;
+  const { helper: latest } = await fetchLatestVersions();
+  if (!helperUpdateNotice || !helperDetected || !controlToggle || !controlToggle.checked || !isUpdateAvailable(installed, latest)) {
+    hideHelperUpdate();
+    return;
+  }
+  if (installed) {
+    helperUpdateText.textContent = `Control Helper ${latest} is available, ${installed} is installed. It updates itself when nobody uses it, or install it now.`;
+  } else if (isUpdateAvailable(LastHelperWithoutVersion, latest)) {
+    helperUpdateText.textContent = `Control Helper ${latest} is available. The installed one is older; install the new one once, after that it updates itself.`;
+  } else {
+    helperUpdateText.textContent = `The latest Control Helper is ${latest}. The installed one does not report its version; install the latest if yours is older.`;
+  }
+  helperUpdateNotice.style.display = 'flex';
+}
+
 function updateHelperUIState(isRunning) {
   helperDetected = isRunning;
+  if (isRunning) {
+    showHelperUpdate();
+  } else {
+    hideHelperUpdate();
+  }
   if (!controlToggle || !controlToggle.checked) {
+    hideHelperUpdate();
     clearHelperLoss();
     if (controlHelperAlert) {
       controlHelperAlert.style.display = 'none';
@@ -1353,15 +1390,15 @@ function updateControlUIState(data = {}) {
       controlStatusBadge.style.color = 'var(--accent-amber)';
     } else {
       controlStatusBadge.textContent = 'Controlled';
-      controlStatusBadge.style.background = 'rgba(16, 185, 129, 0.2)';
-      controlStatusBadge.style.color = 'var(--accent-emerald)';
+      controlStatusBadge.style.background = 'rgba(var(--rgb-ok), 0.2)';
+      controlStatusBadge.style.color = 'var(--tone-ok)';
     }
     if (btnRevokeControl) {
       btnRevokeControl.style.display = 'inline-block';
     }
   } else {
     controlStatusBadge.textContent = 'Ready (No Controller)';
-    controlStatusBadge.style.background = 'rgba(56, 189, 248, 0.2)';
+    controlStatusBadge.style.background = 'rgba(var(--rgb-focus), 0.2)';
     controlStatusBadge.style.color = 'var(--accent-cyan)';
     if (btnRevokeControl) {
       btnRevokeControl.style.display = 'none';
@@ -1586,7 +1623,7 @@ async function handOverToBackgroundService() {
     }
     stopSession();
     await new Promise((resolve) => setTimeout(resolve, 3500));
-    showToast('Install the latest Control Helper: it takes over without interrupting the viewers.', 'info');
+    showToast(themeText('Install the latest Control Helper: it takes over without interrupting the viewers.'), 'info');
   } else {
     const replaced = new Promise((resolve) => {
       const timer = setTimeout(() => resolve(false), HandoverTimeoutMs);
@@ -1640,7 +1677,7 @@ async function handOverToBackgroundService() {
           btnNativeScreenService.textContent = '⏹ Stop Background Screen Service';
           const roomId = (roomIdInput && roomIdInput.value.trim()) || 'desktop-host';
           renderBackgroundScreenNotice({ roomId });
-          showToast(`Background Screen Service streaming room "${roomId}". Control PIN: ${ensureControlPin()}`, 'success', 8000);
+          showToast(themeText('Background Screen Service streaming room "{0}". Control PIN: {1}', roomId, ensureControlPin()), 'success', 8000);
         } else {
           showToast('Failed to start Background Screen Service.', 'error');
         }
@@ -1731,7 +1768,7 @@ async function handOverToBackgroundService() {
       const doEmit = () => {
         s.emit('control:revoke', { roomId, pin }, (res) => {
           if (res && res.success) {
-            showInfo(res.revoked === false ? 'No viewer was in control.' : 'Revoked controller access.', 2500);
+            showInfo(res.revoked === false ? themeText('No viewer was in control.') : 'Revoked controller access.', 2500);
             updateControlUIState({ hasController: false });
           } else {
             showError(res && res.error ? res.error : 'Could not revoke remote control.');
@@ -2217,7 +2254,7 @@ if (btnHudRecord && localVideo) {
       if (isStreamingActive()) {
         streamRecorder.start();
       } else {
-        showError('Start streaming before recording video.');
+        showError(themeText('Start streaming before recording video.'));
       }
     }
   });
@@ -2852,7 +2889,7 @@ async function startSession() {
     return;
   }
   if (!roomId) {
-    showError('Please enter or generate a Room ID.');
+    showError(themeText('Please enter or generate a Room ID.'));
     return;
   }
 
@@ -2866,8 +2903,8 @@ async function startSession() {
   isStudioSender = Boolean(streamParams.role === 'studio-sender' || streamParams.studio === '1');
 
   btnStart.disabled = true;
-  btnStart.textContent = '⏳ Starting...';
-  updateStatus('connecting', 'Starting capture...');
+  btnStart.textContent = themeText('⏳ Starting...');
+  updateStatus('connecting', themeText('Starting capture...'));
   logDiagnostic('Requesting camera permissions...');
 
   let stream = null;
@@ -3005,7 +3042,7 @@ if (viewerPeers.size > 0) {
     }
     updateSourceInputsVisibility();
     btnStart.disabled = false;
-    btnStart.textContent = 'Start Streaming';
+    btnStart.textContent = themeText('Start Streaming');
     btnStart.style.display = 'inline-flex';
     btnStop.style.display = 'none';
     return;
@@ -3021,7 +3058,7 @@ if (viewerPeers.size > 0) {
 
   const role = isStudioSender ? 'studio-sender' : 'sender';
   logDiagnostic(`Joining room "${roomId}" as ${role} [mode: ${currentMediaMode}]...`);
-  updateStatus('connecting', 'Joining Room...');
+  updateStatus('connecting', themeText('Joining Room...'));
 
   // A stored token means this tab already owned the room: replace its former connection if the server still lists it.
   const canReclaimRoom = Boolean(activeSenderToken);
@@ -3030,10 +3067,10 @@ if (viewerPeers.size > 0) {
       return; // stopped before the answer arrived; stopSession() has already left the room
     }
     if (!response || !response.success) {
-      const errMsg = response ? response.error : 'Connection to room failed';
+      const errMsg = response ? response.error : themeText('Connection to room failed');
       if (response && response.code === 'SENDER_BUSY' && await takeRoomBackFromBackgroundService(generation)) {
         if (isCurrentSession(generation)) {
-          updateStatus('connecting', 'Taking the room back...');
+          updateStatus('connecting', themeText('Taking the room back...'));
           scheduleAutoRejoin(1000);
         }
         return;
@@ -3073,21 +3110,21 @@ if (viewerPeers.size > 0) {
     if (currentMediaMode === 'tunnel-relay') {
       logDiagnostic('Operating in Mode B: Experimental zrok-tunneled binary video.');
       if (response.hasPeer) {
-        updateStatus('live', 'Live (zrok Tunnel Relay)');
+        updateStatus('live', themeText('Live (zrok Tunnel Relay)'));
         startTunnelFrameLoop();
       } else {
-        updateStatus('waiting', 'Waiting for viewers...');
+        updateStatus('waiting', themeText('Waiting for viewers...'));
         logDiagnostic('Waiting for viewer to connect in tunnel mode.');
       }
     } else {
       if (response.hasPeer) {
-        updateStatus('connecting', 'Viewers present. Connecting WebRTC...');
+        updateStatus('connecting', themeText('Viewers present. Connecting WebRTC...'));
         const peerList = response.peerSocketIds || (response.peerSocketId ? [response.peerSocketId] : []);
         for (const pId of peerList) {
           await initiateWebRtcConnectionForViewer(pId);
         }
       } else {
-        updateStatus('waiting', 'Waiting for viewers...');
+        updateStatus('waiting', themeText('Waiting for viewers...'));
         logDiagnostic('Waiting for viewer or Python consumer to connect.');
       }
     }
@@ -3170,7 +3207,7 @@ async function rejoinRoomAsSender() {
   viewerPeers.clear();
   pendingCandidatesByViewer.clear();
 
-  updateStatus('connecting', 'Rejoining room...');
+  updateStatus('connecting', themeText('Rejoining room...'));
   logDiagnostic(`[AutoReconnect] Automatically re-joining room "${activeRoomId}"...`, 'INFO');
 
   const role = isStudioSender ? 'studio-sender' : 'sender';
@@ -3196,7 +3233,7 @@ async function rejoinRoomAsSender() {
     }
 
     if (!response || !response.success) {
-      const errMsg = response ? response.error : 'Connection to room failed';
+      const errMsg = response ? response.error : themeText('Connection to room failed');
       if (response && response.code === 'SENDER_BUSY' && await takeRoomBackFromBackgroundService(generation)) {
         if (isCurrentSession(generation)) {
           scheduleAutoRejoin(1000);
@@ -3226,27 +3263,27 @@ async function rejoinRoomAsSender() {
     logDiagnostic(`[AutoReconnect] Successfully rejoined room "${activeRoomId}" as ${role} [mode: ${response.mediaMode}].`, 'INFO');
     getChatManager().setSocket(socket);
     getChatManager().setRoom(activeRoomId, role);
-    showInfo('✓ Stream reconnected to room', 2500);
+    showInfo(themeText('✓ Stream reconnected to room'), 2500);
 
     socket.emit('stream:state', { state: 'live' });
 
     if (currentMediaMode === 'tunnel-relay') {
       if (response.hasPeer) {
-        updateStatus('live', 'Live (zrok Tunnel Relay)');
+        updateStatus('live', themeText('Live (zrok Tunnel Relay)'));
         startTunnelFrameLoop();
       } else {
-        updateStatus('waiting', 'Waiting for viewers...');
+        updateStatus('waiting', themeText('Waiting for viewers...'));
         logDiagnostic('Waiting for viewer to connect in tunnel mode.');
       }
     } else {
       if (response.hasPeer) {
-        updateStatus('connecting', 'Viewers present. Connecting WebRTC...');
+        updateStatus('connecting', themeText('Viewers present. Connecting WebRTC...'));
         const peerList = response.peerSocketIds || (response.peerSocketId ? [response.peerSocketId] : []);
         for (const pId of peerList) {
           await initiateWebRtcConnectionForViewer(pId);
         }
       } else {
-        updateStatus('waiting', 'Waiting for viewers...');
+        updateStatus('waiting', themeText('Waiting for viewers...'));
         logDiagnostic('Waiting for viewer or Python consumer to connect.');
       }
     }
@@ -3355,12 +3392,12 @@ function updateStreamingStatus() {
   const count = getConnectedViewerCount();
   const total = viewerPeers.size;
   if (count > 0) {
-    updateStatus('live', `Live (${count} viewer${count > 1 ? 's' : ''})`);
+    updateStatus('live', themeText('Live ({0} viewer{1})', count, count > 1 ? 's' : ''));
     socket.emit('stream:state', { state: 'live' });
   } else if (total > 0) {
-    updateStatus('connecting', `Connecting (${total} viewer${total > 1 ? 's' : ''})...`);
+    updateStatus('connecting', themeText('Connecting ({0} viewer{1})...', total, total > 1 ? 's' : ''));
   } else {
-    updateStatus('waiting', 'Waiting for viewers...');
+    updateStatus('waiting', themeText('Waiting for viewers...'));
     setPathIndicator(null);
     lastLoggedPathKind = null;
   }
@@ -3558,7 +3595,7 @@ function setupSocketListeners() {
       rejoinRoomAsSender();
     }
     if (!isStreamingRequested) {
-      updateStatus('stopped', 'Stopped');
+      updateStatus('stopped', themeText('Stopped'));
     }
   });
 
@@ -3581,6 +3618,18 @@ function setupSocketListeners() {
     }
   });
 
+  socket.on('room:expelled', (data) => {
+    const isRoomClosed = Boolean(data && data.reason === 'room-closed');
+    logDiagnostic(isRoomClosed ? '[ROOM] The super admin closed this room.' : '[ROOM] The super admin removed this sender.', 'WARN');
+    const expelledSocket = socket;
+    stopSession();
+    expelledSocket.off(); // also drops the sender:evicted that follows for the native helper
+    expelledSocket.disconnect();
+    socket = null;
+    updateStatus('stopped', themeText(isRoomClosed ? 'Room closed' : 'Removed'));
+    showError(themeText(isRoomClosed ? 'The super admin closed this room.' : 'The super admin removed you from this room.'));
+  });
+
   socket.on('sender:evicted', () => {
     logDiagnostic('[ROOM] Another sender took over this room. Stopping this sender to avoid a reconnect loop.', 'WARN');
     const evictedSocket = socket;
@@ -3594,7 +3643,7 @@ function setupSocketListeners() {
       finishHandover();
       return;
     }
-    showError('Another sender joined this room and replaced this one. Close the other sender page, or use a different Room ID, then press Start again.');
+    showError(themeText('Another sender joined this room and replaced this one. Close the other sender page, or use a different Room ID, then press Start again.'));
   });
 
   socket.on('connect_error', (err) => {
@@ -3643,7 +3692,7 @@ function setupSocketListeners() {
     broadcastBatteryToViewers();
     logDiagnostic(`[ROOM] Viewer joined (${joinedId}) [mode: ${data.mediaMode || currentMediaMode}].`, 'INFO');
     if (currentMediaMode === 'tunnel-relay') {
-      updateStatus('live', 'Live (zrok Tunnel Relay)');
+      updateStatus('live', themeText('Live (zrok Tunnel Relay)'));
       if (!tunnelInterval || !statsInterval) {
         startTunnelFrameLoop();
       }
@@ -3654,7 +3703,7 @@ function setupSocketListeners() {
         logDiagnostic('[ROOM] Viewer joined while rejoin is in progress; WebRTC will be initiated by the rejoin callback.', 'INFO');
         return;
       }
-      updateStatus('connecting', 'Viewer Joined. Connecting WebRTC...');
+      updateStatus('connecting', themeText('Viewer Joined. Connecting WebRTC...'));
       await initiateWebRtcConnectionForViewer(joinedId);
     }
   });
@@ -3763,7 +3812,7 @@ function setupSocketListeners() {
     }
 
     if (currentMediaMode === 'tunnel-relay' && roomViewerCount > 0) {
-      updateStatus('live', 'Live (zrok Tunnel Relay)');
+      updateStatus('live', themeText('Live (zrok Tunnel Relay)'));
       return;
     }
     updateStreamingStatus();
@@ -3780,7 +3829,7 @@ function setupSocketListeners() {
   socket.on('intercom:message', (data) => {
     logDiagnostic(`[INTERCOM] Received message from viewer: ${data.message}`, 'INFO');
     playIntercomChime();
-    showInfo(`🔔 Intercom chime from viewer!`, 3500);
+    showInfo(themeText('🔔 Intercom chime from viewer!'), 3500);
   });
 
   socket.on('control:controller-joined', (data) => {
@@ -3801,7 +3850,7 @@ function setupSocketListeners() {
     });
     if (!data.reconnected) {
       // Whoever sits at this PC must notice it and find Revoke Control at once.
-      showToast('A viewer now controls this PC.', 'info');
+      showToast(themeText('A viewer now controls this PC.'), 'info');
       setSetupCollapsed(false);
       const advancedSettingsSection = document.getElementById('advancedSettingsSection');
       if (advancedSettingsSection) {
@@ -4244,14 +4293,14 @@ function stopSession() {
 
   if (btnStart) {
     btnStart.disabled = false;
-    btnStart.textContent = 'Start Streaming';
+    btnStart.textContent = themeText('Start Streaming');
     btnStart.style.display = 'inline-flex';
   }
   if (btnStop) {
     btnStop.disabled = true;
     btnStop.style.display = 'none';
   }
-  updateStatus('stopped', 'Stopped');
+  updateStatus('stopped', themeText('Stopped'));
   logDiagnostic('Capture and session stopped.');
 }
 
@@ -4396,7 +4445,7 @@ const headerLink = document.querySelector('.header-link');
 if (headerLink) {
   headerLink.addEventListener('click', (e) => {
     const opensElsewhere = e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey;
-    if (isStreamingRequested && !opensElsewhere && !window.confirm('Stop streaming and go to the start page?')) {
+    if (isStreamingRequested && !opensElsewhere && !window.confirm(themeText('Stop streaming and go to the start page?'))) {
       e.preventDefault();
     }
   });
@@ -4423,7 +4472,7 @@ window.addEventListener('pagehide', () => {
 window.addEventListener('pageshow', (event) => {
   if (event.persisted) {
     ensureSocket();
-    updateStatus('stopped', 'Stopped');
+    updateStatus('stopped', themeText('Stopped'));
   }
 });
 
@@ -4548,7 +4597,7 @@ async function updateViewerShareCard(targetRoomId, targetPin) {
   const shareQrDesc = document.getElementById('shareQrDesc');
   if (shareQrDesc) {
     shareQrDesc.textContent = shareOrigin
-      ? 'Share this link or QR code to open the viewer live:'
+      ? themeText('Share this link or QR code to open the viewer live:')
       : 'This PC has no address that other devices can open. The link works only on this PC:';
   }
 
@@ -4566,7 +4615,7 @@ async function updateViewerShareCard(targetRoomId, targetPin) {
     }
   } else {
     if (shareLinkModeLabel) {
-      shareLinkModeLabel.textContent = 'Room only — send PIN separately';
+      shareLinkModeLabel.textContent = themeText('Room only — send PIN separately');
       shareLinkModeLabel.style.color = 'var(--accent-amber)';
     }
   }
@@ -4613,14 +4662,14 @@ try {
 if (devToolsSection && (isDevUrl || isDevStored)) {
   devToolsSection.style.display = 'block';
   if (btnToggleDevMode) {
-    btnToggleDevMode.textContent = '⚙ Hide Developer Diagnostics';
+    btnToggleDevMode.textContent = themeText('⚙ Hide Developer Diagnostics');
   }
 }
 if (btnToggleDevMode && devToolsSection) {
   btnToggleDevMode.addEventListener('click', () => {
     const isCurrentlyShown = devToolsSection.style.display !== 'none';
     devToolsSection.style.display = isCurrentlyShown ? 'none' : 'block';
-    btnToggleDevMode.textContent = isCurrentlyShown ? '⚙ Developer Diagnostics' : '⚙ Hide Developer Diagnostics';
+    btnToggleDevMode.textContent = isCurrentlyShown ? themeText('⚙ Developer Diagnostics') : themeText('⚙ Hide Developer Diagnostics');
     try {
       localStorage.setItem('lancam_dev_mode', isCurrentlyShown ? 'false' : 'true');
     } catch (_) {}

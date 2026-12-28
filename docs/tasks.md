@@ -718,6 +718,23 @@ Decision: **ADR-025**.
 - [x] `tests/release-downloads.test.js` (11 tests); existing download tests pin `DOWNLOADS_FROM_GITHUB=false`. Live check against GitHub: both routes answer 302 to the 1.0.46 assets and the followed download is 200.
 - [ ] Browser check of the viewer "Download Driver" link (hidden iframe following the redirect) in real Chrome.
 
+### P4.35 — Automatic Updates of Helper and Camera (ADR-063)
+- [x] Notice with a download button for an outdated helper; version of the camera driver next to its download link.
+- [x] Updater in both C++ programs (`ReleaseUpdater.h`), helper service, scheduled task of the camera; unit tests and a run against a local release server.
+- [ ] Publish the first releases with the updater and install them once by hand on every PC.
+- [ ] Check a real update on a test PC: helper (service, stream and control come back) and camera (Windows 10 and 11).
+- [ ] Sign the releases.
+
+### P4.34 — House Themes and Classic Theme (ADR-062)
+- [x] Slytherin, Gryffindor, Hufflepuff, Ravenclaw and Classic: colours, wording, nicknames, icon and background; choice in the header (`tests/theme.test.js`).
+- [ ] Look at every theme on a real phone.
+
+### P4.33 — Super Admin (ADR-061)
+- [x] Role "Lord Voldemort" on the hub, password gate and admin page (`/admin`): rooms, members, idle connections, visitors, activity.
+- [x] Enter a room, end remote control, throw somebody out, close a room (`tests/super-admin.test.js`, `tests/admin-page.test.js`).
+- [ ] Set `SUPER_ADMIN_PASSWORD` on the hosted server and check `/admin` there over HTTPS.
+- [ ] Check closing a room with a real phone camera and with the background screen service of a PC.
+
 ### P4.32 — Typing and Touch on Phones (ADR-060)
 - [x] Picture and key bar stay above the phone keyboard, upright, sideways and in fullscreen.
 - [x] Word suggestions, corrections and Backspace arrive correctly (`tests/mobile-control-ui.test.js`).

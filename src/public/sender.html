@@ -8,6 +8,8 @@
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="apple-touch-icon" href="/favicon.png">
   <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/themes.css">
+  <script src="/js/theme-boot.js"></script>
 </head>
 <body>
   <div class="app-shell" id="appShell">
@@ -429,9 +431,14 @@
                       </div>
                     </div>
 
-                    <div id="controlHelperRunningIndicator" style="display: none; align-items: center; gap: 6px; margin-top: 8px; font-size: 0.78rem; color: var(--accent-emerald);">
-                      <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent-emerald);"></span>
+                    <div id="controlHelperRunningIndicator" style="display: none; align-items: center; gap: 6px; margin-top: 8px; font-size: 0.78rem; color: var(--tone-ok);">
+                      <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--tone-ok);"></span>
                       <span id="controlHelperRunningText">Control Helper active on this PC</span>
+                    </div>
+
+                    <div id="controlHelperUpdate" class="helper-update" role="status" style="display: none;">
+                      <span id="controlHelperUpdateText"></span>
+                      <a href="/download/control-helper-setup" class="btn btn-primary btn-sm" download>⬇ Download New Version</a>
                     </div>
 
                     <div id="nativeHostControls" style="display: none; flex-wrap: wrap; gap: 6px; margin-top: 8px;">
@@ -581,7 +588,7 @@
           <span style="font-size: 1.3rem;">🌐</span>
           <div>
             <h3 id="mdnsGuidanceTitle" style="margin: 0; font-size: 1.05rem;">WebRTC Local IP Setting Guide</h3>
-            <span id="mdnsModalBrowserBadge" class="badge" style="font-size: 0.72rem; padding: 1px 7px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border-radius: var(--radius-pill); font-weight: 600;">Comet</span>
+            <span id="mdnsModalBrowserBadge" class="badge" style="font-size: 0.72rem; padding: 1px 7px; background: rgba(var(--rgb-focus), 0.15); color: var(--border-focus); border-radius: var(--radius-pill); font-weight: 600;">Comet</span>
           </div>
         </div>
         <button type="button" id="btnCloseMdnsModal" class="btn-close-modal" aria-label="Close">&times;</button>

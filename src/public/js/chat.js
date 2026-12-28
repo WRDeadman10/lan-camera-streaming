@@ -11,9 +11,11 @@
  * - Synthesized Web Audio chime on incoming messages.
  */
 
+import { getTheme, getThemeAsset, getThemeNicknames, themeText } from './theme.js';
+
 export const STORAGE_KEY_USERNAME = 'lancam_chat_username';
 export const STORAGE_KEY_MUTED = 'lancam_chat_muted';
-export const STORAGE_KEY_BG_URL = 'lancam_chat_bg_url';
+export const STORAGE_KEY_BG_URL = getTheme() === 'classic' ? 'lancam_chat_bg_url' : `lancam_chat_bg_url_${getTheme()}`; // each theme keeps its own picture
 export const STORAGE_KEY_BG_DATE = 'lancam_chat_bg_date';
 export const STORAGE_KEY_USER_ID = 'lancam_chat_user_id';
 
@@ -52,11 +54,12 @@ const SENDER_COLORS = [
  * @returns {string}
  */
 export function generateAutoName(role = 'viewer') {
-  const adj = CHAT_ADJECTIVES[Math.floor(Math.random() * CHAT_ADJECTIVES.length)];
-  const noun = CHAT_NOUNS[Math.floor(Math.random() * CHAT_NOUNS.length)];
+  const { adjectives, nouns } = getThemeNicknames() || { adjectives: CHAT_ADJECTIVES, nouns: CHAT_NOUNS };
+  const adj = adjectives[Math.floor(Math.random() * adjectives.length)];
+  const noun = nouns[Math.floor(Math.random() * nouns.length)];
   const num = Math.floor(100 + Math.random() * 900);
   if (role === 'sender') {
-    return `Streamer ${noun} ${num}`;
+    return themeText('Streamer {0} {1}', noun, num);
   }
   return `${adj} ${noun} ${num}`;
 }
@@ -246,14 +249,14 @@ export class ChatManager {
     this.roomId = roomId;
     this.role = role;
     if (this.elements.roomTitle) {
-      this.elements.roomTitle.textContent = roomId ? `Room Chat: ${roomId}` : 'Room Chat';
+      this.elements.roomTitle.textContent = roomId ? themeText('Room Chat: {0}', roomId) : themeText('Room Chat');
     }
     if (this.elements.roomSub) {
-      this.elements.roomSub.textContent = roomId ? 'Active Room' : 'Not Connected';
+      this.elements.roomSub.textContent = roomId ? themeText('Active Room') : themeText('Not Connected');
     }
     if (this.elements.input) {
       this.elements.input.disabled = !roomId;
-      this.elements.input.placeholder = roomId ? 'Type a message...' : 'Connect to a room to chat...';
+      this.elements.input.placeholder = roomId ? themeText('Type a message...') : themeText('Connect to a room to chat...');
     }
     if (this.elements.sendBtn) {
       this.elements.sendBtn.disabled = !roomId;
@@ -285,7 +288,7 @@ export class ChatManager {
     if (this.elements.messagesContainer) {
       this.elements.messagesContainer.innerHTML = `
         <div class="chat-bubble system">
-          <span>Messages are visible to everyone in this room.</span>
+          <span>${themeText('Messages are visible to everyone in this room.')}</span>
         </div>
       `;
     }
@@ -300,8 +303,8 @@ export class ChatManager {
     floatBtn.id = 'chatFloatingBtn';
     floatBtn.type = 'button';
     floatBtn.className = 'chat-floating-btn';
-    floatBtn.setAttribute('aria-label', 'Open Room Chat');
-    floatBtn.title = 'Open Room Chat';
+    floatBtn.setAttribute('aria-label', themeText('Open Room Chat'));
+    floatBtn.title = themeText('Open Room Chat');
     floatBtn.style.display = 'none';
     floatBtn.innerHTML = `
       <svg class="chat-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -321,7 +324,7 @@ export class ChatManager {
     const drawer = document.createElement('aside');
     drawer.id = 'chatDrawer';
     drawer.className = 'chat-drawer';
-    drawer.setAttribute('aria-label', 'Room Chat');
+    drawer.setAttribute('aria-label', themeText('Room Chat'));
     drawer.innerHTML = `
       <!-- WhatsApp-style Header -->
       <div class="chat-header">
@@ -334,8 +337,8 @@ export class ChatManager {
           </svg>
         </div>
         <div class="chat-header-info">
-          <div id="chatRoomTitle" class="chat-room-title">Room Chat</div>
-          <div id="chatRoomSub" class="chat-room-sub">Not Connected</div>
+          <div id="chatRoomTitle" class="chat-room-title">${themeText('Room Chat')}</div>
+          <div id="chatRoomSub" class="chat-room-sub">${themeText('Not Connected')}</div>
         </div>
         <div class="chat-header-actions">
           <button type="button" id="btnChatShuffleBg" class="chat-header-btn" title="Shuffle Background Photo">
@@ -345,7 +348,7 @@ export class ChatManager {
               <polyline points="21 15 16 10 5 21"/>
             </svg>
           </button>
-          <button type="button" id="btnChatMute" class="chat-header-btn" title="Mute Notifications">
+          <button type="button" id="btnChatMute" class="chat-header-btn" title="${themeText('Mute Notifications')}">
             <svg id="iconChatUnmuted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
               <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
@@ -358,7 +361,7 @@ export class ChatManager {
               <line x1="1" y1="1" x2="23" y2="23"/>
             </svg>
           </button>
-          <button type="button" id="btnChatClose" class="chat-header-btn chat-close-btn" title="Close Chat">
+          <button type="button" id="btnChatClose" class="chat-header-btn chat-close-btn" title="${themeText('Close Chat')}">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <line x1="18" y1="6" x2="6" y2="18"/>
               <line x1="6" y1="6" x2="18" y2="18"/>
@@ -387,7 +390,7 @@ export class ChatManager {
         <div class="chat-bg-overlay"></div>
         <div id="chatMessages" class="chat-messages" role="log" aria-live="polite">
           <div class="chat-bubble system">
-            <span>Messages are visible to everyone in this room.</span>
+            <span>${themeText('Messages are visible to everyone in this room.')}</span>
           </div>
         </div>
       </div>
@@ -395,9 +398,9 @@ export class ChatManager {
       <!-- WhatsApp-style Input Footer -->
       <form id="chatForm" class="chat-footer">
         <div class="chat-input-wrapper">
-          <input type="text" id="chatInput" class="chat-input" placeholder="Connect to a room to chat..." maxlength="2000" disabled autocomplete="off" aria-label="Message">
+          <input type="text" id="chatInput" class="chat-input" placeholder="${themeText('Connect to a room to chat...')}" maxlength="2000" disabled autocomplete="off" aria-label="Message">
         </div>
-        <button type="submit" id="btnChatSend" class="chat-send-btn" title="Send message" disabled>
+        <button type="submit" id="btnChatSend" class="chat-send-btn" title="${themeText('Send message')}" disabled>
           <svg viewBox="0 0 24 24" fill="currentColor">
             <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
           </svg>
@@ -552,6 +555,21 @@ export class ChatManager {
   }
 
   /**
+   * Shows the name the server gives the super admin's messages; it replaces the own nickname and cannot be edited.
+   * @param {string} name Empty when the own nickname counts
+   */
+  setReservedName(name) {
+    if (!this.elements.displayUsername) {
+      return;
+    }
+    this.elements.displayUsername.textContent = name || this.username;
+    this.elements.btnEditName.style.display = name ? 'none' : '';
+    if (name) {
+      this.elements.nameEditBar.style.display = 'none';
+    }
+  }
+
+  /**
    * Toggles drawer panel visibility.
    * @param {boolean} [forceState]
    */
@@ -697,12 +715,12 @@ export class ChatManager {
     if (this.isMuted) {
       this.elements.iconUnmuted.style.display = 'none';
       this.elements.iconMuted.style.display = 'block';
-      this.elements.btnMute.title = 'Unmute Notifications';
+      this.elements.btnMute.title = themeText('Unmute Notifications');
       this.elements.btnMute.classList.add('is-muted');
     } else {
       this.elements.iconUnmuted.style.display = 'block';
       this.elements.iconMuted.style.display = 'none';
-      this.elements.btnMute.title = 'Mute Notifications';
+      this.elements.btnMute.title = themeText('Mute Notifications');
       this.elements.btnMute.classList.remove('is-muted');
     }
   }
@@ -718,11 +736,11 @@ export class ChatManager {
       this.elements.unreadBadge.style.display = 'flex';
       this.elements.unreadBadge.textContent = this.unreadCount > 99 ? '99+' : String(this.unreadCount);
       this.elements.floatBtn.classList.add('has-unread');
-      this.elements.floatBtn.setAttribute('aria-label', `Open Room Chat, ${this.unreadCount} unread`);
+      this.elements.floatBtn.setAttribute('aria-label', themeText('Open Room Chat, {0} unread', this.unreadCount));
     } else {
       this.elements.unreadBadge.style.display = 'none';
       this.elements.floatBtn.classList.remove('has-unread');
-      this.elements.floatBtn.setAttribute('aria-label', 'Open Room Chat');
+      this.elements.floatBtn.setAttribute('aria-label', themeText('Open Room Chat'));
     }
   }
 
@@ -811,7 +829,7 @@ export class ChatManager {
 
     let html = '';
     if (!isSelf) {
-      html += `<div class="chat-bubble-sender" style="color: ${senderColor};">${escapeHtml(msg.senderName || 'Viewer')}</div>`;
+      html += `<div class="chat-bubble-sender" style="color: ${senderColor};">${escapeHtml(msg.isSuperAdmin ? themeText('Super Admin') : (msg.senderName || themeText('Viewer')))}</div>`;
     }
     html += `<div class="chat-bubble-text">${escapeHtml(msg.text)}</div>`;
     html += `
@@ -950,10 +968,11 @@ export class ChatManager {
         cachedUrl = window.localStorage.getItem(STORAGE_KEY_BG_URL);
       } catch (err) {}
     }
-    const initialUrl = cachedUrl || FALLBACK_CHAT_WALLPAPERS[0];
+    const isClassicTheme = getTheme() === 'classic';
+    const initialUrl = cachedUrl || (isClassicTheme ? FALLBACK_CHAT_WALLPAPERS[0] : getThemeAsset('hall'));
     this.applyWallpaper(initialUrl);
 
-    if (!cachedUrl) {
+    if (!cachedUrl && isClassicTheme) {
       this.shuffleWallpaper();
     }
   }
@@ -963,7 +982,8 @@ export class ChatManager {
    */
   async shuffleWallpaper() {
     try {
-      const endpoint = `https://api.unsplash.com/photos/random?query=nature,texture,dark,minimal,night&orientation=portrait&client_id=${DEFAULT_UNSPLASH_CLIENT_ID}`;
+      const query = getTheme() === 'classic' ? 'nature,texture,dark,minimal,night' : 'dark,castle,forest,night';
+      const endpoint = `https://api.unsplash.com/photos/random?query=${query}&orientation=portrait&client_id=${DEFAULT_UNSPLASH_CLIENT_ID}`;
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5000);
 

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <radialGradient id="stone" cx="50%" cy="42%" r="75%">
+      <stop offset="0%" stop-color="#7f0909" />
+      <stop offset="100%" stop-color="#120304" />
+    </radialGradient>
+    <linearGradient id="silver" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fff1c2" />
+      <stop offset="50%" stop-color="#c08a22" />
+      <stop offset="100%" stop-color="#f6d67a" />
+    </linearGradient>
+    <radialGradient id="iris" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fff0a8" />
+      <stop offset="45%" stop-color="#e8a72a" />
+      <stop offset="100%" stop-color="#8c4a08" />
+    </radialGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#stone)" stroke="url(#silver)" stroke-width="5" />
+  <!-- Mane -->
+  <path fill="none" stroke="#d9962a" stroke-width="6" stroke-linecap="round" opacity="0.75" d="M128 30 V58 M96 34 L104 62 M160 34 L152 62 M66 48 L80 74 M190 48 L176 74 M128 226 V198 M96 222 L104 194 M160 222 L152 194 M66 208 L80 182 M190 208 L176 182" />
+  <!-- Eye -->
+  <path d="M26 128 C62 74 194 74 230 128 C194 182 62 182 26 128 Z" fill="#030906" stroke="url(#silver)" stroke-width="8" stroke-linejoin="round" />
+  <circle cx="128" cy="128" r="40" fill="url(#iris)" />
+  <circle cx="128" cy="128" r="40" fill="none" stroke="#030906" stroke-width="3" />
+  <circle cx="128" cy="128" r="17" fill="#020604" />
+  <circle cx="145" cy="112" r="7" fill="#ffffff" opacity="0.85" />
+</svg>

@@ -1311,6 +1311,46 @@ With the server on an Oracle VM (`https://lan-camera.duckdns.org`) and the helpe
 - **Also:** arrows, Tab, Esc and Del are in the key bar; dialogs stay above the keyboard; messages no longer block the buttons under them.
 - **Known limits:** checked in Chrome with a simulated keyboard, not on a real phone. An emoji made of several characters is removed with one Backspace; native Windows text fields remove only a part of it then. Line breaks in text inserted by the keyboard app arrive as spaces. According to a report to Mozilla, Firefox for Android does not announce the keyboard in fullscreen; there the key bar may be covered until fullscreen is left.
 
+## ADR-061 — Super admin "Lord Voldemort"
+
+**Status:** accepted (2026-12-28)
+
+- **Request (owner):** a new role on the role page, behind a password, that sees every room and visitor and can enter a room directly, close it or throw anybody out.
+- **Password:** `SUPER_ADMIN_PASSWORD` in `.env`, never in the source, because the repository and the page scripts are readable. Empty switches the role off. At least 8 characters and different from `ACCESS_PIN`, which every viewer knows. Digests are compared, and guessing is limited per address like the access PIN.
+- **Session:** a random token, 12 hours, in the server's memory; the page keeps it in `sessionStorage`. The password is never stored in the browser. Logging out ends the session in every tab.
+- **Own namespace `/admin`:** a connection without a valid token or password never gets in, so no admin event exists on the normal connection, and the admin page never counts as a visitor of a room.
+- **Entering:** the server hands out the access PIN and the page opens the normal viewer. The super admin appears in the roster as "Lord Voldemort" ("Super Admin" in the Classic theme) with a badge; nobody is watched without a sign of it. Remote control still needs the consent and PIN of the PC's owner; the super admin can only end it.
+- **Throwing out:** the page gets `room:expelled` and stops instead of reconnecting. A sender also gets `sender:evicted`, the only event the native helper knows; it then stops and does not start by itself. It is not a ban: whoever knows the access PIN can join again by hand.
+- **Visitors:** page views of the last 24 hours (at most 200), in memory only: address, browser, page, count.
+- **Known limits:** behind a proxy the visitor address is the proxy's unless `TRUST_PROXY=true` (part of `HOSTED=true`).
+
+## ADR-062 — House themes and a Classic theme
+
+**Status:** accepted (2026-12-28)
+
+- **Request (owner):** the whole app in the look and wording of Slytherin, the other three houses as well, and a way back to the normal look and wording. Technical terms stay as they are.
+- **Choice:** a list in the header of every page. It is stored per browser (`localStorage`, `lancam_theme`); Slytherin is the default. A change reloads the page and asks first during a stream.
+- **Wording:** pages and scripts contain the normal text. `themeText('Join Stream')` looks it up in `theme-texts.js`; `theme.js` does the same once for the markup of the page. Classic is the text as written, and a text without an entry stays normal, so new features work without theme wording. Two complete sets of texts in the code were rejected: every sentence would exist several times.
+- **Houses:** one common wizard wording with the words of the house in it (sender, viewer, room, product name, start button), and a few texts and chat nicknames per house.
+- **Colours:** all colours are variables. Slytherin is in `:root` of `style.css`, the others in `themes.css`. States (live, direct connection, helper running) are green in every theme, because gold would look like a warning.
+- **Not themed:** event names, error codes and texts from the server, URLs, settings, the diagnostics log and safety messages; other clients and the guides depend on them.
+- **Pictures:** icons and backgrounds are own drawings; no film or publisher artwork is used. The installed app icon (`favicon.ico`, `icon-256.png`) is always the one of Slytherin.
+- **Known limits:** a share link does not carry the theme. The React wallpaper component in `src/components` is not themed.
+
+## ADR-063 — The control helper and the virtual camera update themselves
+
+**Status:** accepted (2026-12-28)
+
+- **Request (owner):** a button for the new version when an older control helper is installed, and both C++ programs should update themselves when they start.
+- **Button:** the helper reports its version in `/health` (allowed pages only), the server reports the latest releases (`/api/component-releases`). Helpers up to 1.0.48 report nothing, so the page offers them the installer without claiming that they are older.
+- **Who updates:** an update needs administrator rights, and nobody should have to answer a prompt. The helper's Windows service does it: one minute after its start, when a helper starts, and every 6 hours. The camera is a DLL inside other programs, so its installer adds a scheduled task: 2 minutes after sign-in, every 6 hours, and when "Set as Webcam" starts `lancam-setup.exe`.
+- **Trust:** the program runs what the repository publishes, as SYSTEM and without a question. Checked are: HTTPS, the fixed repository, a complete download, the product name and a newer version inside the installer; and the same publisher when the installed program is signed. The releases are not signed today, so **access to the GitHub account is access to every PC that updates itself**: use two-factor authentication there and sign the releases (`scripts/sign.ps1`, SignPath).
+- **The version inside the installer decides, not the tag.** Helper release 1.0.47 contains the installer of 1.0.46; comparing tags would install it again and again. One attempt per release and day.
+- **Not while in use:** the helper waits until nobody watches or controls the PC (no input for 10 minutes), the camera until no program uses any camera, because its installer stops the Frame Server for all of them.
+- **Camera registration** is left alone during an update; only the files are replaced.
+- **Switch off:** `AutoUpdate` = 0 (DWORD) in `HKLM\SOFTWARE\LanCameraRemoteControl` or `HKLM\SOFTWARE\LanCamera`. Log: `update\update.log` in the program folder.
+- **Known limits:** versions without the updater have to be replaced by hand once. A helper installed for one user only (old installers) has no service; the new installer puts it into Program Files.
+
 ## Open decisions to revisit after the first working stream
 
 - Whether to code-sign the installer and executables (ADR-024).

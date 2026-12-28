@@ -306,7 +306,7 @@ export function setupMdnsWarningAndGuidance(elements = {}) {
     } else if (probe.isHiding) {
       modalStatus.innerHTML = '<span style="color: var(--accent-amber);">⚠️ Local IPs are still concealed with mDNS hostnames (.local). Make sure "Disabled" is selected in flags and your browser was relaunched.</span>';
     } else {
-      modalStatus.innerHTML = '<span style="color: var(--accent-emerald);">✓ Perfect! Local IP addresses are exposed. Your phone can now connect directly over LAN.</span>';
+      modalStatus.innerHTML = '<span style="color: var(--tone-ok);">✓ Perfect! Local IP addresses are exposed. Your phone can now connect directly over LAN.</span>';
       if (banner) {
         banner.style.display = 'none';
       }

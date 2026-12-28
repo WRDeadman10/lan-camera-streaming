@@ -1,13 +1,21 @@
 /**
- * Dynamic Daily Space Wallpaper System
+ * Wallpaper System
  *
- * Fetches high-definition space wallpapers from the Unsplash Random Photo API,
+ * Shows the hall of the house (a local drawing), in the Classic theme a photo from space. When online wallpapers are
+ * switched on, it fetches photos from the Unsplash Random Photo API,
  * caches them locally once per day (YYYY-MM-DD), optimizes raw desktop URLs,
  * and renders a smooth 4-layer visual background behind app content.
  */
 
-export const DEFAULT_SPACE_WALLPAPER =
-  'https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=2560&q=85&auto=format&fit=crop';
+import { getTheme, getThemeAsset } from './theme.js';
+
+const IsClassicTheme = getTheme() === 'classic';
+const WallpaperKeyPrefix = IsClassicTheme ? 'lancam_wallpaper_' : `lancam_wallpaper_${getTheme()}_`; // each theme keeps its own picture
+const LastWallpaperKey = `${WallpaperKeyPrefix}last_valid_url`;
+
+export const DEFAULT_SPACE_WALLPAPER = IsClassicTheme
+  ? 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=2560&q=85&auto=format&fit=crop'
+  : getThemeAsset('hall');
 
 export const DEFAULT_UNSPLASH_CLIENT_ID = '15MDKvUVv4HMJ3DzyeRIwxCFvEB70QeNcKzOCX_Puf0';
 
@@ -95,7 +103,7 @@ export function setStoredWallpaper(cacheKey, url, meta = {}) {
       ...meta
     };
     window.localStorage.setItem(cacheKey, JSON.stringify(payload));
-    window.localStorage.setItem('lancam_wallpaper_last_valid_url', url);
+    window.localStorage.setItem(LastWallpaperKey, url);
   } catch (err) {}
 }
 
@@ -108,7 +116,7 @@ export function getLastValidWallpaper() {
     return null;
   }
   try {
-    return window.localStorage.getItem('lancam_wallpaper_last_valid_url') || null;
+    return window.localStorage.getItem(LastWallpaperKey) || null;
   } catch (err) {
     return null;
   }
@@ -130,12 +138,12 @@ export async function initWallpaper(options = {}) {
   }
 
   const clientId = options.clientId || DEFAULT_UNSPLASH_CLIENT_ID;
-  const query = options.query || 'space wallpaper';
+  const query = options.query || (IsClassicTheme ? 'space wallpaper' : 'dark gothic castle');
   const orientation = options.orientation || 'landscape';
   const defaultFallbackUrl = options.defaultFallbackUrl || DEFAULT_SPACE_WALLPAPER;
 
   const pageIdentifier = options.pageKey || (window.location.pathname ? window.location.pathname.replace(/[^a-zA-Z0-9]/g, '_') : 'global');
-  const cacheKey = `lancam_wallpaper_${pageIdentifier}`;
+  const cacheKey = `${WallpaperKeyPrefix}${pageIdentifier}`;
 
   // Check or create container
   let container = document.getElementById('wallpaperContainer');

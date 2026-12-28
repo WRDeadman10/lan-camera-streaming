@@ -3,6 +3,8 @@
  * Names are user-supplied, so every value is written with textContent, never innerHTML.
  */
 
+import { themeText } from './theme.js';
+
 /**
  * @param {HTMLElement} container
  * @param {{ senders: Array<{id: string, name: string}>, viewers: Array<{id: string, name: string}> }} payload
@@ -28,7 +30,7 @@ export function renderRoster(container, payload, selfId, perspective) {
   if (viewers.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'roster-empty';
-    empty.textContent = perspective === 'sender' ? 'No viewers connected yet.' : 'No other viewers yet.';
+    empty.textContent = perspective === 'sender' ? themeText('No viewers connected yet.') : themeText('No other viewers yet.');
     container.appendChild(empty);
     return viewers.length;
   }
@@ -50,7 +52,7 @@ function buildRow(participant, role, selfId) {
 
   const name = document.createElement('span');
   name.className = 'roster-name';
-  name.textContent = participant.name || (role === 'sender' ? 'Streamer' : 'Viewer');
+  name.textContent = participant.isSuperAdmin ? themeText('Super Admin') : participant.name || (role === 'sender' ? themeText('Streamer') : themeText('Viewer'));
   row.appendChild(name);
 
   if (participant.id === selfId) {
@@ -60,9 +62,16 @@ function buildRow(participant, role, selfId) {
     row.appendChild(you);
   }
 
+  if (participant.isSuperAdmin) {
+    const admin = document.createElement('span');
+    admin.className = 'roster-tag roster-tag-admin';
+    admin.textContent = themeText('Admin');
+    row.appendChild(admin);
+  }
+
   const badge = document.createElement('span');
   badge.className = `roster-tag roster-tag-${role}`;
-  badge.textContent = role === 'sender' ? 'Sender' : 'Viewer';
+  badge.textContent = role === 'sender' ? themeText('Sender') : themeText('Viewer');
   row.appendChild(badge);
 
   return row;

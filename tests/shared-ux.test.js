@@ -141,9 +141,9 @@ describe('Room chat', () => {
   test('the chat button names the number of unread messages', () => {
     chat.toggleDrawer(false);
     chat.appendMessage({ id: 'm1', senderId: 'x', senderName: 'A', text: 'hi', timestamp: 1 });
-    assert.equal(chat.elements.floatBtn.getAttribute('aria-label'), 'Open Room Chat, 1 unread');
+    assert.equal(chat.elements.floatBtn.getAttribute('aria-label'), 'Open Owl Post, 1 unread');
     chat.toggleDrawer(true);
-    assert.equal(chat.elements.floatBtn.getAttribute('aria-label'), 'Open Room Chat');
+    assert.equal(chat.elements.floatBtn.getAttribute('aria-label'), 'Open Owl Post');
   });
 });
 
@@ -236,7 +236,7 @@ describe('Page helpers', () => {
 describe('Hub page', () => {
   async function openHub(url, lanUrl) {
     const page = installPage(read('index.html'), url);
-    const script = page.document.querySelector('script[type="module"]:not([src])').textContent.replace(/^\s*import .*$/m, '');
+    const script = page.document.querySelector('script[type="module"]:not([src])').textContent.replace(/^\s*import .*$/gm, '');
     const fetchFake = async (target) => ({ ok: String(target).startsWith('/api/lan-info'), json: async () => ({ lanUrl, primaryLanIp: lanUrl ? '192.0.2.7' : null }) });
     new Function('window', 'document', 'fetch', 'copyTextToClipboard', 'initializeVersionBadge', script)(page, page.document, fetchFake, () => {}, async () => {});
     await wait(20);

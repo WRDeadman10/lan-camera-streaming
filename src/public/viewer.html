@@ -8,6 +8,8 @@
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="apple-touch-icon" href="/favicon.png">
   <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/themes.css">
+  <script src="/js/theme-boot.js"></script>
 </head>
 <body>
   <div class="app-shell" id="appShell">
@@ -43,7 +45,7 @@
           <!-- Adaptive Remote Cursor Overlay -->
           <div id="remoteCursorOverlay" class="remote-cursor-overlay" style="display: none;" aria-hidden="true">
             <svg class="cursor-pointer-icon" viewBox="0 0 24 24">
-              <path d="M3 3l7.5 18 2.5-7 7-2.5L3 3z" fill="#ffffff" stroke="#0f172a" stroke-width="1.5" stroke-linejoin="round"/>
+              <path d="M3 3l7.5 18 2.5-7 7-2.5L3 3z" fill="#ffffff" stroke="var(--tone-ink)" stroke-width="1.5" stroke-linejoin="round"/>
             </svg>
           </div>
 
@@ -76,7 +78,7 @@
             <div id="overlayErrorAlert" class="alert alert-danger" role="alert" style="display: none; margin: 12px 0 0; width: 100%; max-width: 320px; font-size: 0.82rem; padding: 8px 10px; border-radius: var(--radius-sm); box-sizing: border-box; text-align: left;"></div>
 
             <!-- Direct Viewport Join Form (Eliminates eye travel to distant sidebar) -->
-            <div id="overlayJoinForm" class="overlay-join-form" style="margin-top: 16px; width: 100%; max-width: 320px; text-align: left; background: rgba(15, 23, 42, 0.85); padding: 16px 18px; border-radius: var(--radius-md); border: 1px solid var(--border-medium); box-shadow: 0 10px 25px rgba(0,0,0,0.5); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);">
+            <div id="overlayJoinForm" class="overlay-join-form" style="margin-top: 16px; width: 100%; max-width: 320px; text-align: left; background: rgba(var(--rgb-panel), 0.85); padding: 16px 18px; border-radius: var(--radius-md); border: 1px solid var(--border-medium); box-shadow: 0 10px 25px rgba(0,0,0,0.5); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);">
               <div class="form-group" style="margin-bottom: 10px;">
                 <label for="overlayRoomId" style="font-size: 0.78rem; font-weight: 500; color: var(--text-secondary); margin-bottom: 4px; display: block;">Room ID</label>
                 <input type="text" id="overlayRoomId" placeholder="Enter Room ID" style="width: 100%; padding: 8px 10px; font-size: 0.9rem; background: rgba(0,0,0,0.5); border: 1px solid var(--border-medium); border-radius: var(--radius-sm); color: var(--text-primary); box-sizing: border-box;">
@@ -121,7 +123,7 @@
             </div>
 
             <!-- Sender Disconnect Explanation Panel (shown on abrupt disconnect) -->
-            <div id="overlayDisconnectPanel" style="display: none; margin-top: 14px; width: 100%; max-width: 360px; text-align: left; background: rgba(15, 23, 42, 0.88); border: 1px solid rgba(239,68,68,0.35); border-radius: var(--radius-md); padding: 14px 16px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); box-shadow: 0 8px 24px rgba(0,0,0,0.5);">
+            <div id="overlayDisconnectPanel" style="display: none; margin-top: 14px; width: 100%; max-width: 360px; text-align: left; background: rgba(var(--rgb-panel), 0.88); border: 1px solid rgba(239,68,68,0.35); border-radius: var(--radius-md); padding: 14px 16px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); box-shadow: 0 8px 24px rgba(0,0,0,0.5);">
               <div style="display: flex; align-items: flex-start; gap: 10px; margin-bottom: 10px;">
                 <svg id="overlayDisconnectIcon" viewBox="0 0 24 24" fill="none" stroke="var(--accent-amber)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px; flex-shrink: 0; margin-top: 1px;">
                   <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
@@ -292,7 +294,7 @@
 
           <!-- Virtual Webcam Driver Integration Action -->
           <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;">
-            <button type="button" id="btnSetWebcam" class="btn btn-primary btn-block" style="background: linear-gradient(135deg, #0369a1, #075985); color: #ffffff;" title="Tune the LAN Virtual Camera driver to this room">
+            <button type="button" id="btnSetWebcam" class="btn btn-primary btn-block" style="background: linear-gradient(135deg, var(--tone-action-dark), var(--tone-action-deep)); color: #ffffff;" title="Tune the LAN Virtual Camera driver to this room">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 6px; vertical-align: middle;">
                 <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
                 <circle cx="12" cy="13" r="4"></circle>
@@ -323,7 +325,7 @@
               <p id="viewerControlHelpText" style="font-size: 0.74rem; color: var(--text-secondary); margin: 0 0 8px 0; line-height: 1.35;">
                 Control the mouse and keyboard of the sender's PC with the Control PIN shown on the sender page or the permanent password.
               </p>
-              <button type="button" id="btnSidebarRequestControl" class="btn btn-secondary btn-block" style="font-size: 0.82rem; padding: 8px 10px; border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.12); color: var(--accent-cyan); font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 6px;">
+              <button type="button" id="btnSidebarRequestControl" class="btn btn-secondary btn-block" style="font-size: 0.82rem; padding: 8px 10px; border-color: rgba(var(--rgb-focus), 0.4); background: rgba(var(--rgb-focus), 0.12); color: var(--accent-cyan); font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 6px;">
                 <span>🎮 Request Control (Enter Control PIN)</span>
               </button>
             </div>
@@ -672,7 +674,7 @@
       <div class="form-group" style="margin-bottom: 16px;">
         <label for="controlSensitivitySlider" style="display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 8px;">
           <span>Touchpad Pointer Sensitivity</span>
-          <span id="controlSensitivityValue" style="color: #38bdf8; font-weight: 600;">1.5x</span>
+          <span id="controlSensitivityValue" style="color: var(--border-focus); font-weight: 600;">1.5x</span>
         </label>
         <input type="range" id="controlSensitivitySlider" min="0.5" max="3.0" step="0.1" value="1.5" style="width: 100%;">
       </div>

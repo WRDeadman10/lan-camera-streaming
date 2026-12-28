@@ -10,6 +10,8 @@ import { RemoteControlManager } from './remote-control-manager.js';
 import { ControlBridge } from './control-bridge.js';
 import { ClipboardRateLimiter, validateClipboardMessage } from './clipboard-relay.js';
 import { AccessPinGuard } from './access-pin-guard.js';
+import { SuperAdminAuth, SuperAdminName, setupSuperAdmin } from './super-admin.js';
+import { getAppVersion } from './version.js';
 
 // A relayed clipboard chunk is up to ~44 KB. When the target connection already holds more unsent packets than this (the
 // engine.io write buffer that tunnel:frame inspects as well) the peer is too slow and the next chunk is dropped instead of
@@ -116,6 +118,30 @@ export function setupSignaling(httpServer, config, logger) {
   const participantNames = new Map(); // socketId -> display name shown in the room roster
   const MAX_DISPLAY_NAME_LENGTH = 40;
 
+  // Super admin page (docs/architecture.md section 27)
+  const superAdminAuth = new SuperAdminAuth(config.superAdminPassword || '', logger);
+  const superAdminSockets = new Set(); // sockets of rooms the super admin entered
+  const recentActivity = []; // newest first
+  const MaxActivityEntries = 100;
+
+  function recordActivity(type, details) {
+    recentActivity.unshift({ type, at: Date.now(), ...details });
+    recentActivity.length = Math.min(recentActivity.length, MaxActivityEntries);
+  }
+
+  function recordMemberActivity(type, memberSocket, membership) {
+    recordActivity(type, {
+      roomId: membership.roomId,
+      role: membership.role,
+      name: getParticipantName(memberSocket.id, membership.role),
+      address: getClientIp(memberSocket, config.trustProxy)
+    });
+  }
+
+  function getParticipantName(socketId, role) {
+    return participantNames.get(socketId) || (role === 'sender' ? 'Streamer' : 'Viewer');
+  }
+
   function sanitizeDisplayName(value) {
     return typeof value === 'string' ? value.trim().slice(0, MAX_DISPLAY_NAME_LENGTH) : '';
   }
@@ -128,7 +154,8 @@ export function setupSignaling(httpServer, config, logger) {
     const toEntry = (socketId, role) => ({
       id: socketId,
       role,
-      name: participantNames.get(socketId) || (role === 'sender' ? 'Streamer' : 'Viewer')
+      name: getParticipantName(socketId, role),
+      ...(superAdminSockets.has(socketId) ? { isSuperAdmin: true } : {})
     });
     return {
       roomId,
@@ -209,6 +236,172 @@ export function setupSignaling(httpServer, config, logger) {
     }
     remoteControlManager.setSenderSocket(roomId, senderId);
     announceControlState(roomId);
+  }
+
+  /** Ends the control lease of a room from the server side and tells everybody concerned. */
+  function endControlLease(roomId, reason) {
+    const { revokedControllerId } = remoteControlManager.revokeLease(roomId);
+    if (!revokedControllerId) {
+      return false;
+    }
+    controlBridge.releaseAll();
+    io.to(revokedControllerId).emit('control:revoked', { reason });
+    const room = roomManager.getRoom(roomId);
+    if (room && room.senderSocketId) {
+      io.to(room.senderSocketId).emit('control:controller-left', { controllerId: revokedControllerId, reason });
+    }
+    announceControlState(roomId);
+    return true;
+  }
+
+  /**
+   * Throws one connection out. "room:expelled" makes the page stop instead of reconnecting by itself.
+   * @param {string} socketId
+   * @param {'kicked'|'room-closed'} reason
+   * @returns {boolean} false when there is no such connection
+   */
+  function expelSocket(socketId, reason) {
+    const target = io.sockets.sockets.get(socketId);
+    if (!target) {
+      return false;
+    }
+    const membership = roomManager.getMembership(socketId);
+    if (membership && remoteControlManager.isController(membership.roomId, socketId)) {
+      endControlLease(membership.roomId, 'expelled'); // a lost connection would keep the lease for the grace period
+    }
+    target.data.isExpelled = true;
+    target.emit('room:expelled', { reason, roomId: membership ? membership.roomId : null });
+    if (membership && membership.role === 'sender') {
+      // The background screen service of a PC knows only this event; it stops and does not come back by itself.
+      target.emit('sender:evicted', { roomId: membership.roomId, replacedBy: null });
+    }
+    target.disconnect(true);
+    return true;
+  }
+
+  function describeConnection(socketId) {
+    const memberSocket = io.sockets.sockets.get(socketId);
+    if (!memberSocket) {
+      return { id: socketId, address: '', userAgent: '', connectedAt: null };
+    }
+    return {
+      id: socketId,
+      address: getClientIp(memberSocket, config.trustProxy),
+      userAgent: String(memberSocket.handshake.headers['user-agent'] || '').slice(0, 300),
+      connectedAt: memberSocket.handshake.issued
+    };
+  }
+
+  function getStreamReaderCounts(roomId) {
+    return {
+      mjpegReaders: config.mjpegStreamer ? config.mjpegStreamer.getSubscriberCount(roomId) : 0,
+      rtspReaders: config.rtspServer ? config.rtspServer.getRoomClientCount(roomId) : 0
+    };
+  }
+
+  function describeRoomForAdmin(roomId, room) {
+    const describeMember = (socketId, role) => ({
+      ...describeConnection(socketId),
+      role,
+      name: getParticipantName(socketId, role),
+      isActiveSender: socketId === room.senderSocketId,
+      isController: remoteControlManager.isController(roomId, socketId),
+      isSuperAdmin: superAdminSockets.has(socketId)
+    });
+    return {
+      id: roomId,
+      mediaMode: room.mediaMode,
+      isStudio: Boolean(room.isStudio),
+      createdAt: room.createdAt,
+      members: [
+        ...Array.from(room.senderSocketIds, (id) => describeMember(id, 'sender')),
+        ...Array.from(room.viewerSocketIds, (id) => describeMember(id, 'viewer'))
+      ],
+      isControlEnabled: remoteControlManager.isControlEnabled(roomId),
+      hasController: Boolean(remoteControlManager.getActiveController(roomId)),
+      chatMessages: (roomChatHistories.get(roomId) || []).length,
+      ...getStreamReaderCounts(roomId)
+    };
+  }
+
+  function buildAdminState() {
+    const idleConnections = Array.from(io.sockets.sockets.keys())
+      .filter((socketId) => !roomManager.getMembership(socketId))
+      .map(describeConnection);
+    return {
+      server: {
+        version: getAppVersion(),
+        now: Date.now(),
+        uptimeSeconds: Math.floor(process.uptime()),
+        memoryMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+        hosted: Boolean(config.hosted)
+      },
+      rooms: Array.from(roomManager.rooms, ([roomId, room]) => describeRoomForAdmin(roomId, room)),
+      idleConnections,
+      visitors: config.visitorLog ? config.visitorLog.list() : [],
+      activity: recentActivity
+    };
+  }
+
+  const adminActions = {
+    'admin:enter-room': ({ roomId }) => {
+      const room = roomManager.getRoom(roomId);
+      if (!room) {
+        return { success: false, error: 'This room no longer exists.' };
+      }
+      logger.warn(`Super admin enters room "${roomId}"`);
+      return { success: true, roomId, mediaMode: room.mediaMode, accessPin: config.accessPin };
+    },
+    'admin:kick': ({ socketId }) => {
+      const target = io.sockets.sockets.get(socketId);
+      if (!target) {
+        return { success: false, error: 'This connection is already gone.' };
+      }
+      const membership = roomManager.getMembership(socketId);
+      if (membership) {
+        recordMemberActivity('kicked', target, membership);
+      }
+      logger.warn(`Super admin kicks socket ${socketId}${membership ? ` from room "${membership.roomId}"` : ''}`);
+      return { success: expelSocket(socketId, 'kicked') };
+    },
+    'admin:close-room': ({ roomId }) => {
+      const room = roomManager.getRoom(roomId);
+      if (!room) {
+        return { success: false, error: 'This room no longer exists.' };
+      }
+      logger.warn(`Super admin closes room "${roomId}"`);
+      recordActivity('room-closed', { roomId });
+      for (const socketId of [...room.viewerSocketIds, ...room.senderSocketIds]) {
+        expelSocket(socketId, 'room-closed');
+      }
+      if (config.mjpegStreamer) {
+        config.mjpegStreamer.clearRoom(roomId);
+      }
+      if (config.rtspServer) {
+        config.rtspServer.closeRoom(roomId);
+      }
+      return { success: true };
+    },
+    'admin:end-control': ({ roomId }) => {
+      if (!endControlLease(roomId, 'revoked_by_admin')) {
+        return { success: false, error: 'Nobody controls a PC in this room.' };
+      }
+      logger.warn(`Super admin ends remote control in room "${roomId}"`);
+      recordActivity('control-ended', { roomId });
+      return { success: true };
+    }
+  };
+
+  const superAdmin = setupSuperAdmin(io, {
+    auth: superAdminAuth,
+    logger,
+    getAddress: (adminSocket) => getClientIp(adminSocket, config.trustProxy),
+    buildState: buildAdminState,
+    actions: adminActions,
+    recordActivity
+  });
+  if (httpServer && typeof httpServer.on === 'function') {
+    httpServer.on('close', superAdmin.stop);
   }
 
   const isVcamBridged = (roomId) => Boolean(config.hasLocalVcamBridge && config.hasLocalVcamBridge(roomId));
@@ -300,6 +493,12 @@ export function setupSignaling(httpServer, config, logger) {
         if (requestedName) {
           participantNames.set(socket.id, requestedName);
         }
+        if (superAdminAuth.isValid(payload.adminToken)) {
+          participantNames.set(socket.id, SuperAdminName);
+          superAdminSockets.add(socket.id);
+        } else {
+          superAdminSockets.delete(socket.id);
+        }
 
         let shouldReconnect = Boolean(reconnect);
         const existingRoom = roomManager.getRoom(roomId);
@@ -356,6 +555,7 @@ export function setupSignaling(httpServer, config, logger) {
 
         socket.join(roomId);
         logger.info(`Socket ${socket.id} joined room "${roomId}" as ${role} [mode: ${result.mediaMode}]`);
+        recordMemberActivity('joined', socket, { roomId, role: result.role });
 
         if (result.role === 'sender') {
           // In a studio room only the active camera's PC is the one being controlled; a second camera joining must not
@@ -839,7 +1039,11 @@ export function setupSignaling(httpServer, config, logger) {
     socket.on('room:leave', () => {
       forgetViewerQuality(socket.id);
       const membership = roomManager.getMembership(socket.id);
+      if (membership) {
+        recordMemberActivity('left', socket, membership);
+      }
       participantNames.delete(socket.id);
+      superAdminSockets.delete(socket.id);
       const leaveResult = roomManager.leave(socket.id);
       teardownMembership(membership, leaveResult);
     });
@@ -1371,9 +1575,12 @@ export function setupSignaling(httpServer, config, logger) {
           return;
         }
 
-        const senderName = typeof payload.senderName === 'string' && payload.senderName.trim().length > 0
+        let senderName = typeof payload.senderName === 'string' && payload.senderName.trim().length > 0
           ? payload.senderName.trim().slice(0, 40)
           : (membership.role === 'sender' ? 'Streamer' : 'Viewer');
+        if (superAdminSockets.has(socket.id)) {
+          senderName = SuperAdminName;
+        }
 
         const senderUserId = typeof payload.senderUserId === 'string' && payload.senderUserId.trim().length > 0
           ? payload.senderUserId.trim().slice(0, 64)
@@ -1387,7 +1594,8 @@ export function setupSignaling(httpServer, config, logger) {
           senderRole: membership.role,
           senderName,
           text: rawText,
-          timestamp: Date.now()
+          timestamp: Date.now(),
+          ...(superAdminSockets.has(socket.id) ? { isSuperAdmin: true } : {})
         };
 
         let history = roomChatHistories.get(membership.roomId);
@@ -1450,7 +1658,7 @@ export function setupSignaling(httpServer, config, logger) {
 
         const oldName = typeof payload.oldName === 'string' ? payload.oldName.trim().slice(0, 40) : '';
         const newName = typeof payload.newName === 'string' ? payload.newName.trim().slice(0, 40) : '';
-        if (!newName || oldName === newName) {
+        if (!newName || oldName === newName || superAdminSockets.has(socket.id)) {
           return;
         }
 
@@ -1508,7 +1716,12 @@ export function setupSignaling(httpServer, config, logger) {
         }
       }
 
+      const membership = roomManager.getMembership(socket.id);
+      if (membership && !socket.data.isExpelled) {
+        recordMemberActivity('left', socket, membership);
+      }
       participantNames.delete(socket.id);
+      superAdminSockets.delete(socket.id);
       const leaveResult = roomManager.leave(socket.id);
       if (leaveResult) {
         logger.info(`Socket ${socket.id} disconnected from room "${leaveResult.roomId}"`);

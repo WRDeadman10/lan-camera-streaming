@@ -35,7 +35,7 @@ describe('In-Room WhatsApp-Style Chat UI & Persistence', () => {
     assert.match(viewerName, /^[A-Z][a-z]+ [A-Z][a-z]+ \d{3}$/);
 
     const streamerName = generateAutoName('sender');
-    assert.match(streamerName, /^Streamer [A-Z][a-z]+ \d{3}$/);
+    assert.match(streamerName, /^Caster [A-Z][a-z]+ \d{3}$/);
   });
 
   test('Username persists in localStorage and can be edited', () => {
@@ -116,9 +116,9 @@ describe('In-Room WhatsApp-Style Chat UI & Persistence', () => {
     chat.init();
 
     chat.setRoom('alpha-room', 'viewer');
-    assert.equal(chat.elements.roomTitle.textContent, 'Room Chat: alpha-room');
+    assert.equal(chat.elements.roomTitle.textContent, 'Owl Post: alpha-room');
     assert.equal(chat.elements.input.disabled, false);
-    assert.equal(chat.elements.input.placeholder, 'Type a message...');
+    assert.equal(chat.elements.input.placeholder, 'Write a letter...');
   });
 
   test('Drawer toggle controls visibility and clears unread count', () => {
@@ -195,12 +195,12 @@ describe('In-Room WhatsApp-Style Chat UI & Persistence', () => {
     chat.toggleMute();
     assert.equal(chat.isMuted, true);
     assert.equal(global.localStorage.getItem(STORAGE_KEY_MUTED), 'true');
-    assert.equal(chat.elements.btnMute.title, 'Unmute Notifications');
+    assert.equal(chat.elements.btnMute.title, 'Sonorus (unmute notifications)');
 
     chat.toggleMute();
     assert.equal(chat.isMuted, false);
     assert.equal(global.localStorage.getItem(STORAGE_KEY_MUTED), 'false');
-    assert.equal(chat.elements.btnMute.title, 'Mute Notifications');
+    assert.equal(chat.elements.btnMute.title, 'Silencio (mute notifications)');
   });
 
   test('Inline name editing updates display name and localStorage', () => {

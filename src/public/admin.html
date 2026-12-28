@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex">
+  <title>Super Admin - LAN Camera Streaming</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="apple-touch-icon" href="/favicon.png">
+  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/themes.css">
+  <script src="/js/theme-boot.js"></script>
+</head>
+<body>
+  <div class="app-shell" id="appShell">
+    <header class="app-header">
+      <div class="header-brand">
+        <img src="/favicon.png" alt="Logo" class="brand-logo">
+        <span class="brand-title">LAN Camera <span class="brand-sub">Admin</span> <span class="brand-version" id="appVersionBadge"></span></span>
+      </div>
+      <div class="header-status">
+        <span id="statusBadge" class="status-badge status-disconnected" role="status">
+          <span class="status-indicator"></span>
+          <span id="statusText">Locked</span>
+        </span>
+      </div>
+      <div class="header-nav">
+        <a href="/" class="header-link" title="Return to Role Selection">Role Selection</a>
+        <button type="button" id="btnAdminLogout" class="header-link" title="Log out" hidden>Log out</button>
+      </div>
+    </header>
+
+    <main class="app-workspace admin-gate" id="adminGate">
+      <form class="card admin-gate-card" id="adminLoginForm">
+        <svg class="admin-gate-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M1.5 12S5.5 5 12 5s10.5 7 10.5 7-4 7-10.5 7S1.5 12 1.5 12z"/>
+          <path d="M12 6.5c1.9 3.200 1.9 7.800 0 11-1.9-3.200-1.9-7.800 0-11z" fill="currentColor"/>
+        </svg>
+        <h1 class="hub-title">Super Admin</h1>
+        <p class="card-desc" id="adminGateText">Enter the super admin password to manage all rooms.</p>
+        <div id="errorAlert" class="alert alert-danger" role="alert"></div>
+        <div class="form-group">
+          <label for="adminPassword">Password</label>
+          <div class="input-action-group">
+            <input type="password" id="adminPassword" autocomplete="current-password" autocapitalize="off" spellcheck="false">
+            <button type="button" id="btnToggleAdminPassword" class="btn-action-inline" title="Show or hide the password">Show</button>
+          </div>
+        </div>
+        <button type="submit" id="btnAdminLogin" class="btn btn-primary btn-lg btn-block">Log in</button>
+      </form>
+    </main>
+
+    <main class="app-workspace admin-workspace" id="adminDashboard" hidden>
+      <section class="admin-stats" id="adminStats" aria-label="Totals"></section>
+
+      <section class="admin-main" aria-labelledby="adminRoomsTitle">
+        <div class="admin-section-header">
+          <h2 class="card-title" id="adminRoomsTitle">Rooms</h2>
+          <span class="roster-count" id="adminRoomCount">0</span>
+        </div>
+        <div class="admin-list" id="adminRooms"></div>
+      </section>
+
+      <aside class="admin-side" aria-label="Visitors and activity">
+        <section class="card" aria-labelledby="adminIdleTitle">
+          <div class="card-header">
+            <h2 class="card-title" id="adminIdleTitle">In no room</h2>
+            <span class="roster-count" id="adminIdleCount">0</span>
+          </div>
+          <p class="card-desc">Connected, but in no room.</p>
+          <div class="admin-list" id="adminIdle"></div>
+        </section>
+        <section class="card" aria-labelledby="adminVisitorsTitle">
+          <div class="card-header">
+            <h2 class="card-title" id="adminVisitorsTitle">Visitors</h2>
+            <span class="roster-count" id="adminVisitorCount">0</span>
+          </div>
+          <p class="card-desc">Visitors who opened a page in the last 24 hours.</p>
+          <div class="admin-list admin-scroll" id="adminVisitors"></div>
+        </section>
+        <section class="card" aria-labelledby="adminActivityTitle">
+          <div class="card-header">
+            <h2 class="card-title" id="adminActivityTitle">Activity</h2>
+          </div>
+          <p class="card-desc">What happened since the server started (last 100 events).</p>
+          <div class="admin-list admin-scroll" id="adminActivity"></div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <div id="adminConfirmModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="adminConfirmTitle" aria-describedby="adminConfirmText" style="display: none;">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="adminConfirmTitle"></h3>
+      </div>
+      <div class="modal-body">
+        <p id="adminConfirmText"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btnAdminCancel" class="btn btn-secondary btn-sm">Cancel</button>
+        <button type="button" id="btnAdminConfirm" class="btn btn-danger btn-sm"></button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/vendor/socket.io.js"></script>
+  <script type="module" src="/js/admin.js"></script>
+  <script type="module" src="/js/wallpaper.js"></script>
+</body>
+</html>

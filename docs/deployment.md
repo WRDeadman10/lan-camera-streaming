@@ -19,6 +19,7 @@ The helper is reached **from the browser, on its own PC**, in both cases. The se
 PORT=3000
 HOST=127.0.0.1            # let the reverse proxy be the only public entry
 ACCESS_PIN=<a long secret>   # never leave the default 123456; wrong PINs are limited, but a short one can still be guessed
+SUPER_ADMIN_PASSWORD=<another long secret>   # /admin page; leave it out to switch the super admin off
 HOSTED=true               # turns on TRUST_PROXY, turns off mDNS and RTSP, stops "localhost" viewer links
 CORS_ORIGIN=https://lan-camera.duckdns.org
 STUN_SERVERS=stun:stun.l.google.com:19302
@@ -111,6 +112,7 @@ Optional, only on a trusted network: `ENABLE_CONTROL_BRIDGE=true` lets the serve
 ## 3. Checklist before going live
 
 - [ ] `ACCESS_PIN` changed; `HOSTED=true`; `HOST=127.0.0.1` behind the proxy.
+- [ ] `SUPER_ADMIN_PASSWORD` is empty or hard to guess: it opens every room and shows the visitors' addresses.
 - [ ] TLS certificate valid; `proxy_buffering off`; WebSocket upgrade headers present.
 - [ ] TURN reachable (3478 and the relay range) and credentials set.
 - [ ] `curl -s https://lan-camera.duckdns.org/api/network-info` shows `"hosted":true`.

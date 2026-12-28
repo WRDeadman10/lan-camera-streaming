@@ -12,7 +12,7 @@ import {
   DEFAULT_UNSPLASH_CLIENT_ID
 } from '../src/public/js/wallpaper.js';
 
-describe('Dynamic Daily Space Wallpaper System', () => {
+describe('Wallpaper System', () => {
   let dom;
 
   beforeEach(() => {
@@ -109,7 +109,7 @@ describe('Dynamic Daily Space Wallpaper System', () => {
     assert.ok(appShell, 'Layer 4 (.app-shell) must exist and wrap application content');
   });
 
-  test('Gracefully falls back to default space wallpaper if network request fails', async () => {
+  test('Gracefully falls back to the default wallpaper if network request fails', async () => {
     // Provide a failing fetch mock
     global.fetch = async () => {
       throw new Error('Network timeout (simulated)');
@@ -122,6 +122,6 @@ describe('Dynamic Daily Space Wallpaper System', () => {
 
     const imageLayer = document.getElementById('wallpaperLayerImage');
     assert.ok(imageLayer);
-    assert.ok(imageLayer.style.backgroundImage.includes('unsplash.com'));
+    assert.ok(imageLayer.style.backgroundImage.includes(DEFAULT_SPACE_WALLPAPER));
   });
 });

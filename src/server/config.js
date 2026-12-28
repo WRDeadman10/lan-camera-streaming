@@ -9,6 +9,10 @@ HOST=0.0.0.0
 # Security & Access Control (PIN required to stream and view)
 ACCESS_PIN=123456
 
+# Password of the super admin page (/admin, role "Lord Voldemort"). Leave empty to switch the role off.
+# Whoever knows it can enter and close every room, so use HTTPS and a hard-to-guess password on a public server.
+SUPER_ADMIN_PASSWORD=
+
 # CORS & Trust Proxy settings
 CORS_ORIGIN=*
 TRUST_PROXY=false
@@ -18,6 +22,7 @@ TRUST_PROXY=false
 HOSTED=false
 
 # Installer downloads (/download/lan-camera-setup, /download/control-helper-setup) redirect to the latest GitHub release.
+# This is the default, the three lines below are only needed to change it.
 # Set DOWNLOADS_FROM_GITHUB=false to serve only the copy in dist/ or embedded in the exe.
 # DOWNLOADS_FROM_GITHUB=true
 # DRIVER_RELEASE_REPO=WRDeadman10/DirectShow
@@ -197,6 +202,7 @@ export function loadConfig(env = process.env) {
   const port = parseInteger(env.PORT, 3000, 1, 65535);
   const host = parseString(env.HOST, '0.0.0.0');
   const accessPin = parseString(env.ACCESS_PIN, '123456');
+  const superAdminPassword = parseString(env.SUPER_ADMIN_PASSWORD, '');
   const corsOrigin = parseString(env.CORS_ORIGIN, '*');
   // HOSTED=true on a server that runs on another machine than its users (e.g. a cloud VM behind a domain). Pages then
   // never offer "localhost" viewer links or a local virtual-camera fast path that would point at the wrong machine, and
@@ -210,6 +216,10 @@ export function loadConfig(env = process.env) {
 
   if (accessPin.length < 4) {
     throw new Error('Invalid configuration: ACCESS_PIN must be at least 4 characters long.');
+  }
+
+  if (superAdminPassword !== '' && (superAdminPassword.length < 8 || superAdminPassword === accessPin)) {
+    throw new Error('Invalid configuration: SUPER_ADMIN_PASSWORD must be at least 8 characters long and differ from ACCESS_PIN.');
   }
 
   if ((httpsCertPath === '') !== (httpsKeyPath === '')) {
@@ -241,6 +251,7 @@ export function loadConfig(env = process.env) {
     port,
     host,
     accessPin,
+    superAdminPassword,
     corsOrigin,
     trustProxy,
     logLevel,

@@ -22,6 +22,7 @@ import { VcamShmBridge } from './vcam-shm-bridge.js';
 import { resolveHelperPort } from './control-bridge.js';
 import { RtspServer } from './rtsp-server.js';
 import { AccessPinGuard } from './access-pin-guard.js';
+import { VisitorLog } from './visitor-log.js';
 import { getAppVersion } from './version.js';
 import { LatestReleaseResolver, createLatestReleaseRedirect } from './release-downloads.js';
 
@@ -29,6 +30,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const SocketClientPath = '/vendor/socket.io.js';
+const DriverInstallerPattern = /^lan-camera-setupv.+\.exe$/i;
+const HelperInstallerPattern = /^control-helper-setup\.exe$/i;
 
 // Prefer the installed socket.io package (always matches the running server); fall back to the copy embedded
 function loadSocketClientScript() {
@@ -113,6 +116,14 @@ export function createServer(config, logger) {
       "frame-src 'self' lancam-control: lancam: https://github.com https://*.githubusercontent.com; " +
       "worker-src 'self' blob:;"
     );
+    next();
+  });
+
+  config.visitorLog = new VisitorLog();
+  app.use((req, res, next) => {
+    if (req.method === 'GET') {
+      config.visitorLog.record(req.ip, req.headers['user-agent'], req.path);
+    }
     next();
   });
 
@@ -584,7 +595,7 @@ export function createServer(config, logger) {
     app.get(driverInstallerRoutes, createLatestReleaseRedirect(
       releaseResolver,
       config.driverReleaseRepo || 'WRDeadman10/DirectShow',
-      /^lan-camera-setupv.+\.exe$/i
+      DriverInstallerPattern
     ));
   }
   app.get(driverInstallerRoutes, (req, res) => {
@@ -607,7 +618,7 @@ export function createServer(config, logger) {
         continue;
       }
       for (const name of names) {
-        if (!/^lan-camera-setupv.+\.exe$/i.test(name)) {
+        if (!DriverInstallerPattern.test(name)) {
           continue;
         }
         const fullPath = path.join(dir, name);
@@ -636,6 +647,21 @@ export function createServer(config, logger) {
     res.status(404).send('Driver installer not found. Run build.bat to build it.');
   });
 
+  // Versions of the installers behind the download buttons, so a page can tell that an installed one is outdated. The
+  // version of a copy in dist/ is not known, so without GitHub nothing is reported.
+  app.get('/api/component-releases', async (req, res) => {
+    const readVersion = async (repo, assetPattern) => {
+      const asset = config.downloadsFromGithub === false ? null : await releaseResolver.resolve(repo, assetPattern);
+      return asset ? asset.tag.replace(/^v/i, '') : null;
+    };
+    const [helper, driver] = await Promise.all([
+      readVersion(config.helperReleaseRepo || 'WRDeadman10/remote-control-helper', HelperInstallerPattern),
+      readVersion(config.driverReleaseRepo || 'WRDeadman10/DirectShow', DriverInstallerPattern)
+    ]);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ helper, driver });
+  });
+
   // Download the remote desktop control helper installer or portable executable
   const controlHelperRoutes = [
     '/download/control-helper-setup',
@@ -647,7 +673,7 @@ export function createServer(config, logger) {
     app.get(controlHelperRoutes, createLatestReleaseRedirect(
       releaseResolver,
       config.helperReleaseRepo || 'WRDeadman10/remote-control-helper',
-      /^control-helper-setup\.exe$/i
+      HelperInstallerPattern
     ));
   }
   app.get(controlHelperRoutes, (req, res) => {
@@ -723,7 +749,7 @@ export function createServer(config, logger) {
   }
 
   // Route handler for pages and fallback for embedded static assets
-  app.get(['/', '/sender', '/viewer', '*'], (req, res, next) => {
+  app.get(['/', '/sender', '/viewer', '/admin', '*'], (req, res, next) => {
     let reqPath = req.path;
     if (reqPath === '/') {
       reqPath = '/index.html';
@@ -731,6 +757,8 @@ export function createServer(config, logger) {
       reqPath = '/sender.html';
     } else if (reqPath === '/viewer') {
       reqPath = '/viewer.html';
+    } else if (reqPath === '/admin') {
+      reqPath = '/admin.html';
     }
 
     if (publicDir && !reqPath.includes('\0')) {

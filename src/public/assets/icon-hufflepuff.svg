@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <radialGradient id="stone" cx="50%" cy="42%" r="75%">
+      <stop offset="0%" stop-color="#3a3222" />
+      <stop offset="100%" stop-color="#0a0907" />
+    </radialGradient>
+    <linearGradient id="silver" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fff1c2" />
+      <stop offset="50%" stop-color="#c08a22" />
+      <stop offset="100%" stop-color="#f6d67a" />
+    </linearGradient>
+    <radialGradient id="iris" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fff6bf" />
+      <stop offset="45%" stop-color="#f0c222" />
+      <stop offset="100%" stop-color="#6e5208" />
+    </radialGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#stone)" stroke="url(#silver)" stroke-width="5" />
+  <!-- Stripes -->
+  <path fill="none" stroke="#f5cb2e" stroke-width="6" stroke-linecap="round" opacity="0.75" d="M92 24 Q86 50 78 76 M112 22 Q110 46 108 66 M144 22 Q146 46 148 66 M164 24 Q170 50 178 76 M92 232 Q86 206 78 180 M112 234 Q110 210 108 190 M144 234 Q146 210 148 190 M164 232 Q170 206 178 180" />
+  <!-- Eye -->
+  <path d="M26 128 C62 74 194 74 230 128 C194 182 62 182 26 128 Z" fill="#030906" stroke="url(#silver)" stroke-width="8" stroke-linejoin="round" />
+  <circle cx="128" cy="128" r="40" fill="url(#iris)" />
+  <circle cx="128" cy="128" r="40" fill="none" stroke="#030906" stroke-width="3" />
+  <circle cx="128" cy="128" r="17" fill="#020604" />
+  <circle cx="145" cy="112" r="7" fill="#ffffff" opacity="0.85" />
+</svg>
