@@ -798,6 +798,8 @@ Board: `docs/kanban.md`.
 - [x] Namespace `/call`: joining with PIN or link key, four people, relay inside the call only, questions with a time limit (`tests/call-signaling.test.js`).
 - [x] Page `/call`: own and other camera, sound, hang up, question with green OK and red Cancel, reading aloud, reconnecting (`tests/call-client.test.js`).
 - [x] Card on the hub page.
+- [x] Super admin: list of calls, join, only watch, remove, end (`tests/super-admin.test.js`, `tests/admin-page.test.js`).
+- [x] `tests/mjpeg.test.js`: the test that failed now and then lost its stream to the garbage collector.
 - [x] Checked in Chrome with fake cameras: two and three people, OK, Cancel, own flip, asking for sound, restart of the server.
 - [ ] Live check on real phones (Android Chrome and iPhone Safari): front and back camera, sound without echo while the question is read aloud, incoming phone call during a video call.
 - [ ] Live check through different networks (needs TURN when the direct way is blocked).

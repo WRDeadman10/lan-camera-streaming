@@ -41,6 +41,13 @@ export class CallMedia {
     return this.stream;
   }
 
+  /** Takes part without sending picture or sound. */
+  startWithoutDevices() {
+    this.stop();
+    this.stream = new MediaStream();
+    return this.stream;
+  }
+
   getVideoTrack() {
     return this.stream ? this.stream.getVideoTracks()[0] || null : null;
   }

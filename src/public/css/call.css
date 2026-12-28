@@ -223,6 +223,15 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+/* Always visible while somebody watches without a picture of their own */
+.watchers {
+  padding: 10px 14px;
+  background: #ffffff;
+  color: #111111;
+  font-weight: 700;
+  text-align: center;
+}
+
 .self-view {
   position: absolute;
   z-index: 2;
@@ -345,7 +354,7 @@ button:disabled {
 }
 
 @media (min-width: 700px) {
-  .stage[data-people="2"], .stage[data-people="3"] {
+  .stage[data-people="2"], .stage[data-people="3"], .stage[data-people="4"] {
     grid-template-columns: 1fr 1fr;
   }
 

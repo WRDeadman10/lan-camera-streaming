@@ -248,6 +248,7 @@ Open `/call`, enter your name and the PIN, press the green button, then **Send l
 
 - Phones allow the camera only on an `https://` link (Scenario B, or a certificate).
 - The link stays valid, so it can be put on the home screen of a phone. Whoever has it can join, so send it only to your family.
+- The super admin (`/admin`) sees every call and can join, watch, remove people or end it. Everybody in the call is told while the super admin is there.
 - Nobody is rung: both sides have to open the link. In different networks a TURN server may be needed (`TURN_SERVERS`).
 
 ## Connecting a receiver (any language, any engine)

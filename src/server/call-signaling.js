@@ -5,6 +5,7 @@
  */
 
 import crypto from 'node:crypto';
+import { SuperAdminName } from './super-admin.js';
 
 export const MaxCallParticipants = 4;
 
@@ -53,9 +54,11 @@ function toMediaState(value) {
  * @param {import('./call-links.js').CallLinks} options.callLinks
  * @param {Object} options.logger
  * @param {function(Object): string} options.getAddress - Client address of a socket
+ * @param {function(unknown): boolean} [options.isSuperAdminToken]
+ * @param {function(string, Object): void} [options.recordActivity] - For the list on the admin page
  * @param {number} [options.requestLifetimeMs]
  * @param {number} [options.requestCooldownMs]
- * @returns {{ stop: function(): void }}
+ * @returns {{ stop: function(): void, describeCalls: function(): Object[], createKey: function(string): string|null, removePerson: function(string): boolean, endCall: function(string): boolean }}
  */
 export function setupCallSignaling(io, {
   accessPin,
@@ -63,27 +66,33 @@ export function setupCallSignaling(io, {
   callLinks,
   logger,
   getAddress,
+  isSuperAdminToken = () => false,
+  recordActivity = () => {},
   requestLifetimeMs = RequestLifetimeMs,
   requestCooldownMs = RequestCooldownMs
 }) {
   const namespace = io.of('/call');
-  const calls = new Map(); // callId -> Map<socketId, { id, clientId, name, media }>
+  const calls = new Map(); // callId -> { startedAt, people: Map<socketId, { id, clientId, name, media, isSuperAdmin, isWatching }> }
   const requests = new Map(); // requestId -> { id, callId, kind, fromId, targetId, isAccepted, timer }
   const cooldowns = new Map(); // "fromId targetId" -> time until which this person may not ask again
 
   function getParticipant(socket) {
     const call = calls.get(socket.data.callId);
-    return call ? call.get(socket.id) || null : null;
+    return call ? call.people.get(socket.id) || null : null;
   }
 
   // Everything a client sends to somebody must stay inside its own call.
   function getPeer(socket, targetId) {
     const call = calls.get(socket.data.callId);
-    return call && call.has(socket.id) && targetId !== socket.id ? call.get(targetId) || null : null;
+    return call && call.people.has(socket.id) && targetId !== socket.id ? call.people.get(targetId) || null : null;
   }
 
-  function toPublicParticipant({ id, name, media }) {
-    return { id, name, media };
+  function toPublicParticipant({ id, name, media, isSuperAdmin, isWatching }) {
+    return { id, name, media, ...(isSuperAdmin ? { isSuperAdmin, isWatching } : {}) };
+  }
+
+  function recordCallActivity(type, callId, socket, name) {
+    recordActivity(type, { roomId: callId, name, address: getAddress(socket) });
   }
 
   function getAccessError(socket, callId, payload) {
@@ -117,9 +126,11 @@ export function setupCallSignaling(io, {
     const callId = socket.data.callId;
     const call = calls.get(callId);
     socket.data.callId = null;
-    if (!call || !call.delete(socket.id)) {
+    const participant = call ? call.people.get(socket.id) : null;
+    if (!participant) {
       return;
     }
+    call.people.delete(socket.id);
     for (const request of [...requests.values()]) {
       if (request.fromId === socket.id || request.targetId === socket.id) {
         closeRequest(request, 'left');
@@ -132,9 +143,10 @@ export function setupCallSignaling(io, {
     }
     socket.leave(callId);
     namespace.to(callId).emit('call:left', { id: socket.id });
-    if (call.size === 0) {
+    if (call.people.size === 0) {
       calls.delete(callId);
     }
+    recordCallActivity('call-left', callId, socket, participant.name);
     logger.info(`Socket ${socket.id} left call "${callId}"`);
   }
 
@@ -153,7 +165,7 @@ export function setupCallSignaling(io, {
     const existingCall = calls.get(callId);
     if (existingCall && clientId) {
       // The same page after a lost connection: its old entry would stay until the heartbeat notices, and take a place.
-      const previous = Array.from(existingCall.values()).find((participant) => participant.clientId === clientId);
+      const previous = Array.from(existingCall.people.values()).find((participant) => participant.clientId === clientId);
       const previousSocket = previous ? namespace.sockets.get(previous.id) : null;
       if (previousSocket) {
         leaveCall(previousSocket);
@@ -161,23 +173,29 @@ export function setupCallSignaling(io, {
       }
     }
 
-    const call = calls.get(callId) || new Map();
-    if (call.size >= MaxCallParticipants) {
+    const call = calls.get(callId) || { startedAt: Date.now(), people: new Map() };
+    const isSuperAdmin = isSuperAdminToken(payload.adminToken);
+    // The super admin takes no place of the family, and a full call is no obstacle.
+    const placesTaken = Array.from(call.people.values()).filter((participant) => !participant.isSuperAdmin).length;
+    if (!isSuperAdmin && placesTaken >= MaxCallParticipants) {
       return { success: false, code: 'CALL_FULL', error: `This call is full. ${MaxCallParticipants} people can take part.` };
     }
     const participant = {
       id: socket.id,
       clientId,
-      name: (typeof payload.name === 'string' ? payload.name.trim().slice(0, MaxNameLength) : '') || 'Guest',
-      media: toMediaState(payload.media)
+      name: isSuperAdmin ? SuperAdminName : (typeof payload.name === 'string' ? payload.name.trim().slice(0, MaxNameLength) : '') || 'Guest',
+      media: toMediaState(payload.media),
+      isSuperAdmin,
+      isWatching: isSuperAdmin && payload.isWatching === true
     };
-    const participants = Array.from(call.values(), toPublicParticipant);
-    call.set(socket.id, participant);
+    const participants = Array.from(call.people.values(), toPublicParticipant);
+    call.people.set(socket.id, participant);
     calls.set(callId, call);
     socket.data.callId = callId;
     socket.join(callId);
     socket.to(callId).emit('call:joined', toPublicParticipant(participant));
-    logger.info(`Socket ${socket.id} joined call "${callId}" (${call.size}/${MaxCallParticipants})`);
+    logger.info(`Socket ${socket.id} joined call "${callId}" (${call.people.size} people)`);
+    recordCallActivity('call-joined', callId, socket, participant.name);
     return { success: true, callId, selfId: socket.id, key: callLinks.createKey(callId), participants };
   }
 
@@ -291,7 +309,61 @@ export function setupCallSignaling(io, {
     socket.on('disconnect', () => leaveCall(socket));
   });
 
+  // "call:expelled" makes the page stop instead of connecting again by itself.
+  function expel(socket, reason) {
+    socket.emit('call:expelled', { reason });
+    leaveCall(socket);
+    socket.disconnect(true);
+  }
+
+  /** Everything the admin page shows about the calls. */
+  function describeCalls() {
+    return Array.from(calls, ([id, call]) => ({
+      id,
+      startedAt: call.startedAt,
+      members: Array.from(call.people.values(), (participant) => {
+        const socket = namespace.sockets.get(participant.id);
+        return {
+          ...toPublicParticipant(participant),
+          address: socket ? getAddress(socket) : '',
+          userAgent: socket ? String(socket.handshake.headers['user-agent'] || '').slice(0, 300) : '',
+          connectedAt: socket ? socket.handshake.issued : null
+        };
+      })
+    }));
+  }
+
+  function removePerson(socketId) {
+    const socket = namespace.sockets.get(socketId);
+    const participant = socket ? getParticipant(socket) : null;
+    if (!participant) {
+      return false;
+    }
+    recordCallActivity('call-kicked', socket.data.callId, socket, participant.name);
+    expel(socket, 'removed');
+    return true;
+  }
+
+  function endCall(callId) {
+    const call = calls.get(callId);
+    if (!call) {
+      return false;
+    }
+    recordActivity('call-ended', { roomId: callId });
+    for (const socketId of [...call.people.keys()]) {
+      const socket = namespace.sockets.get(socketId);
+      if (socket) {
+        expel(socket, 'ended');
+      }
+    }
+    return true;
+  }
+
   return {
+    describeCalls,
+    removePerson,
+    endCall,
+    createKey: (callId) => (calls.has(callId) ? callLinks.createKey(callId) : null),
     stop: () => {
       for (const request of requests.values()) {
         clearTimeout(request.timer);

@@ -6,6 +6,7 @@
 import { CallMedia } from './call-media.js';
 import { CallPeers } from './call-peers.js';
 import { describeMediaError, describeRequest, describeResult, describeWaiting } from './call-texts.js';
+import { getSuperAdminToken } from './super-admin-session.js';
 import { WakeLockController, copyToClipboard, isLocalHostname } from './ui-utils.js';
 
 const NameStorageKey = 'lancam_call_name';
@@ -24,12 +25,13 @@ const selfVideo = byId('selfVideo');
 const media = new CallMedia();
 const wakeLock = new WakeLockController();
 const clientId = createRandomText(24);
-const people = new Map(); // person id -> { id, name, media, connection, request, elements }
+const people = new Map(); // person id -> { id, name, media, isWatching, connection, request, elements }
 
 let socket = null;
 let peers = null;
 let call = readCallFromLink();
 let isInCall = false;
+let isWatching = false; // super admin without camera and microphone
 let audioContext = null;
 let noticeTimer = null;
 let openQuestion = null;
@@ -46,6 +48,11 @@ function readCallFromLink() {
     key: new URLSearchParams(window.location.hash.slice(1)).get('key') || '',
     pin: ''
   };
+}
+
+// Only a tab that was opened from the admin page has the token; the server checks it.
+function isSuperAdmin() {
+  return getSuperAdminToken() !== '';
 }
 
 function getCallLink() {
@@ -71,6 +78,9 @@ function showStartScreen({ title = 'Video Call', message = '', buttonText = 'Sta
   byId('startMessage').hidden = message === '';
   byId('startButtonText').textContent = buttonText;
   byId('startButton').disabled = false;
+  byId('watchButton').disabled = false;
+  byId('watchButton').hidden = !isSuperAdmin();
+  byId('nameGroup').hidden = isSuperAdmin();
   byId('pinGroup').hidden = call.key !== '';
 }
 
@@ -158,6 +168,11 @@ function openSocket() {
       renderPerson(person);
     }
   });
+  socket.on('call:expelled', ({ reason }) => endCall({
+    title: 'The call has ended',
+    message: reason === 'removed' ? 'The admin has removed you from the call.' : 'The admin has ended the call.',
+    buttonText: 'Call again'
+  }));
   socket.on('call:signal', (message) => {
     if (peers && people.has(message.fromId)) {
       peers.handleSignal(message);
@@ -180,6 +195,8 @@ async function enterCall() {
     pin: call.pin,
     clientId,
     name: byId('nameInput').value,
+    adminToken: getSuperAdminToken(),
+    isWatching,
     media: media.getState()
   });
   if (!media.stream) {
@@ -213,13 +230,15 @@ async function enterCall() {
 
 /* ---------- Start and end ---------- */
 
-async function startCall() {
+async function startCall({ onlyWatch = false } = {}) {
   const button = byId('startButton');
-  if (!window.isSecureContext || !navigator.mediaDevices) {
+  isWatching = onlyWatch;
+  if (!isWatching && (!window.isSecureContext || !navigator.mediaDevices)) {
     showStartScreen({ message: 'The camera works only with a link that starts with "https". Please ask your family for that link.' });
     return;
   }
   button.disabled = true;
+  byId('watchButton').disabled = true;
   byId('startButtonText').textContent = 'Please wait…';
   storeName(byId('nameInput').value.trim());
   call.pin = byId('pinInput').value;
@@ -229,7 +248,11 @@ async function startCall() {
   audioContext = audioContext || new AudioContext();
   audioContext.resume().catch(() => {});
   try {
-    await media.start();
+    if (isWatching) {
+      media.startWithoutDevices();
+    } else {
+      await media.start();
+    }
   } catch (err) {
     console.warn('Camera and microphone did not start:', err);
     showStartScreen({ message: describeMediaError(err) });
@@ -369,9 +392,9 @@ function createButton(className, onClick) {
   return button;
 }
 
-function addPerson({ id, name, media: state }) {
+function addPerson({ id, name, media: state, isWatching: isWatcher = false }) {
   removePerson(id);
-  const person = { id, name, media: state, connection: 'new', request: null, elements: null };
+  const person = { id, name, media: state, isWatching: isWatcher, connection: 'new', request: null, elements: null };
   const tile = document.createElement('article');
   tile.className = 'person';
   const video = document.createElement('video');
@@ -389,7 +412,9 @@ function addPerson({ id, name, media: state }) {
   tile.append(video, status, bar);
   person.elements = { tile, video, status, label, flip, unmute };
   people.set(id, person);
-  stage.append(tile);
+  if (!isWatcher) {
+    stage.append(tile);
+  }
   renderPerson(person);
   renderStage();
 }
@@ -409,8 +434,13 @@ function removePerson(id) {
 }
 
 function renderStage() {
-  stage.dataset.people = String(people.size);
-  waiting.hidden = people.size > 0;
+  const everybody = [...people.values()];
+  const watchers = everybody.filter((person) => person.isWatching).map((person) => person.name);
+  const visibleCount = everybody.length - watchers.length;
+  stage.dataset.people = String(visibleCount);
+  waiting.hidden = visibleCount > 0;
+  byId('watchers').hidden = watchers.length === 0;
+  byId('watchers').textContent = `👁 ${watchers.join(', ')} can see and hear this call.`;
 }
 
 function describeConnection(person) {
@@ -535,6 +565,7 @@ byId('startForm').addEventListener('submit', (event) => {
   event.preventDefault();
   startCall();
 });
+byId('watchButton').addEventListener('click', () => startCall({ onlyWatch: true }));
 byId('flipButton').addEventListener('click', flipOwnCamera);
 byId('micButton').addEventListener('click', () => setMicOn(!media.getState().isMicOn));
 byId('hangUpButton').addEventListener('click', () => endCall({ title: 'You have hung up', buttonText: 'Call again' }));

@@ -772,6 +772,7 @@ flowchart LR
 - **Page -> server (acknowledged with `{ success, error }`):** `admin:enter-room { roomId }` (answer has `mediaMode` and `accessPin`), `admin:kick { socketId }`, `admin:close-room { roomId }`, `admin:end-control { roomId }`; `admin:logout` without an answer. The token is checked again for every action.
 - **Default namespace:** `room:join` takes an optional `adminToken`. A valid one gives the fixed name and `isSuperAdmin` in `room:participants`; it never replaces the PIN. `room:expelled { reason: 'kicked' | 'room-closed', roomId }` comes before the server closes the connection; clients must not reconnect by themselves then.
 - **Closing a room** also ends its MJPEG and RTSP readers.
+- **Video calls (section 30):** `admin:state.calls`; `admin:enter-call { callId }` (answer has `key`), `admin:kick-caller { socketId }`, `admin:end-call { callId }`.
 - **Automatic return:** `room:join` with `isManual: true` means that a person asked for it. Without it, a removed member that is back within 15 seconds gets `code: 'EXPELLED'`. `admin:state.keptOut` lists those that keep trying; `admin:let-in { id }` lets one in.
 
 ## 28. Themes (ADR-062)
@@ -797,5 +798,6 @@ flowchart LR
 - **Joining:** `call:join { callId, key | pin, clientId, name, media }`. The answer has `selfId`, `key` and `participants`. Wrong PINs count in the same `AccessPinGuard` as the HTTP routes. A page that comes back with the same `clientId` replaces its old connection.
 - **Connections:** a mesh of `WebRtcPeer`. Whoever joins later makes the offer, and only that side tries again after a failure. `attempt` is in every `call:signal`, so late messages of an earlier attempt are ignored. Another camera is sent with `replaceTrack()`.
 - **Questions:** `call:ask { targetId, kind }` (`flip-camera` or `unmute`) -> `call:request` to that person -> `call:answer { requestId, isAccepted }` -> the page does it -> `call:answer-done { requestId, isDone }`. The asking person receives `call:request-result` with `accepted`, `done`, `failed`, `declined`, `expired`, `cancelled` or `left`.
+- **Super admin:** `call:join` takes an optional `adminToken` (sessionStorage of a tab opened from the admin page). A valid one gives the fixed name, `isSuperAdmin`, a place outside the limit of four, and allows `isWatching: true` (no camera, no microphone); the others then see a permanent notice instead of a picture. The token does not replace key or PIN. `call:expelled { reason: 'removed' | 'ended' }` comes before the server closes the connection.
 - **Turning a camera:** the camera in use is stopped first, because most phones cannot open two at once. If the other one fails, the first is opened again.
 - **Testing in Chrome:** the second camera of `--use-fake-device-for-media-stream` never arrives over WebRTC (also without this app). Use `device-count=3` and hide it.

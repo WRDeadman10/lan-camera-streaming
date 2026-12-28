@@ -1,6 +1,7 @@
 /**
  * @file admin.js
- * Super admin page ("Lord Voldemort"): shows every room, member and visitor, enters and closes rooms, throws people out.
+ * Super admin page ("Lord Voldemort"): shows every room, video call, member and visitor, enters and closes rooms and calls,
+ * throws people out.
  */
 
 import { showError, clearError, showToast, updateStatus, openModal, closeModal, setupPasswordToggle, buildShareUrl } from './ui-utils.js';
@@ -18,6 +19,7 @@ const PageLabels = {
   hub: themeText('Role selection'),
   sender: themeText('Sender page'),
   viewer: themeText('Viewer page'),
+  call: 'Video call page',
   admin: themeText('Super admin page')
 };
 
@@ -111,6 +113,18 @@ async function enterRoom(roomId) {
   }
 }
 
+/** The new tab gets a copy of the session token (sessionStorage), so the call recognises the super admin. */
+async function enterCall(callId) {
+  const response = await sendAction('admin:enter-call', { callId });
+  if (!response) {
+    return;
+  }
+  const url = `/call?call=${encodeURIComponent(callId)}#key=${encodeURIComponent(response.key)}`;
+  if (!window.open(url, '_blank')) {
+    window.location.href = url; // the browser blocked the new tab
+  }
+}
+
 function askToConfirm({ title, text, label, run }) {
   document.getElementById('adminConfirmTitle').textContent = title;
   document.getElementById('adminConfirmText').textContent = text;
@@ -151,6 +165,33 @@ function confirmCloseRoom(room) {
     run: async () => {
       if (await sendAction('admin:close-room', { roomId: room.id })) {
         showToast(themeText('The room "{0}" was closed.', room.id), 'success');
+      }
+    }
+  });
+}
+
+function confirmRemoveCaller(member) {
+  const name = getMemberName(member);
+  askToConfirm({
+    title: themeText('Remove {0}?', name),
+    text: 'This person leaves the video call at once. Whoever has the link of the call can join again.',
+    label: themeText('Remove'),
+    run: async () => {
+      if (await sendAction('admin:kick-caller', { socketId: member.id })) {
+        showToast(themeText('{0} was removed.', name), 'success');
+      }
+    }
+  });
+}
+
+function confirmEndCall(call) {
+  askToConfirm({
+    title: `End the video call "${call.id}"?`,
+    text: `Everybody in it (${call.members.length}) is disconnected. The link stays valid, so they can start again.`,
+    label: 'End call',
+    run: async () => {
+      if (await sendAction('admin:end-call', { callId: call.id })) {
+        showToast(`The video call "${call.id}" was ended.`, 'success');
       }
     }
   });
@@ -234,6 +275,39 @@ function buildRoomCard(room, now) {
   return card;
 }
 
+function describeCallerMedia({ hasCamera, isMicOn, facing }) {
+  const camera = hasCamera ? `${facing === 'environment' ? 'back' : 'front'} camera` : 'no camera';
+  return `${camera}, sound ${isMicOn ? 'on' : 'off'}`;
+}
+
+function buildCallCard(call, now) {
+  const card = createElement('article', 'card admin-room');
+  const header = createElement('div', 'admin-room-header');
+  const heading = createElement('div', 'admin-row-content');
+  heading.append(createElement('h3', 'admin-room-name', call.id), createElement('div', 'admin-row-details', `running for ${formatDuration(now - call.startedAt)}`));
+  const buttons = createElement('div', 'admin-room-actions');
+  buttons.append(
+    createButton(`enter-call-${call.id}`, 'Join call', 'btn-primary', () => enterCall(call.id)),
+    createButton(`end-call-${call.id}`, 'End call', 'btn-danger', () => confirmEndCall(call))
+  );
+  header.append(heading, buttons);
+
+  const members = createElement('div', 'admin-list');
+  members.append(...call.members.map((member) => buildPersonRow({
+    title: getMemberName(member),
+    tags: member.isSuperAdmin ? [createTag(themeText('Admin'), 'roster-tag-admin')] : [],
+    details: [
+      member.isWatching ? 'only watching' : describeCallerMedia(member.media),
+      describeDevice(member.userAgent),
+      member.address,
+      member.connectedAt ? `connected ${formatDuration(now - member.connectedAt)}` : ''
+    ],
+    button: createButton(`kick-caller-${member.id}`, themeText('Remove'), 'btn-secondary', () => confirmRemoveCaller(member))
+  })));
+  card.append(header, members);
+  return card;
+}
+
 function buildKeptOutRow(entry, now) {
   return buildPersonRow({
     title: entry.name || describeDevice(entry.userAgent),
@@ -266,6 +340,10 @@ function describeActivity(entry) {
     kicked: themeText('{0} was removed from "{1}"', name, entry.roomId),
     'room-closed': themeText('The room "{0}" was closed by the super admin', entry.roomId),
     'control-ended': `Remote control was ended in "${entry.roomId}"`,
+    'call-joined': `${name} joined the video call "${entry.roomId}"`,
+    'call-left': `${name} left the video call "${entry.roomId}"`,
+    'call-kicked': `${name} was removed from the video call "${entry.roomId}"`,
+    'call-ended': themeText('The video call "{0}" was ended by the super admin', entry.roomId),
     'admin-login': themeText('The super admin logged in'),
     'admin-refused': themeText('Login with a wrong password')
   };
@@ -298,12 +376,13 @@ function renderSection(containerId, elements, emptyText) {
 }
 
 function renderState(state) {
-  const { server, rooms, idleConnections, keptOut, visitors, activity } = state;
+  const { server, rooms, calls, idleConnections, keptOut, visitors, activity } = state;
   const members = rooms.flatMap((room) => room.members);
   const stats = [
     [themeText('Rooms'), rooms.length],
     [themeText('Senders'), members.filter((member) => member.role === 'sender').length],
     [themeText('Viewers'), members.filter((member) => member.role === 'viewer').length],
+    ['People in calls', calls.reduce((sum, call) => sum + call.members.length, 0)],
     ['Stream readers', rooms.reduce((sum, room) => sum + room.mjpegReaders + room.rtspReaders, 0)],
     ['Visitors (24 h)', visitors.length],
     ['Uptime', formatDuration(server.uptimeSeconds * 1000)],
@@ -319,6 +398,8 @@ function renderState(state) {
   document.getElementById('adminIdleCount').textContent = String(idleConnections.length);
   document.getElementById('adminVisitorCount').textContent = String(visitors.length);
   renderSection('adminRooms', rooms.map((room) => buildRoomCard(room, server.now)), themeText('No room is open. One appears here as soon as somebody starts streaming or joins.'));
+  document.getElementById('adminCallCount').textContent = String(calls.length);
+  renderSection('adminCalls', calls.map((call) => buildCallCard(call, server.now)), 'Nobody is in a video call.');
   document.getElementById('adminKeptOutCard').hidden = keptOut.length === 0;
   document.getElementById('adminKeptOutCount').textContent = String(keptOut.length);
   renderSection('adminKeptOut', keptOut.map((entry) => buildKeptOutRow(entry, server.now)), 'Nobody.');

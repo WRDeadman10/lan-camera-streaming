@@ -15,8 +15,10 @@
       <h1 id="startTitle">Video Call</h1>
       <p class="start-message" id="startMessage" role="alert" hidden></p>
 
-      <label for="nameInput">Your name</label>
-      <input type="text" id="nameInput" maxlength="40" autocomplete="name">
+      <div id="nameGroup">
+        <label for="nameInput">Your name</label>
+        <input type="text" id="nameInput" maxlength="40" autocomplete="name">
+      </div>
 
       <div id="pinGroup" hidden>
         <label for="pinInput">PIN</label>
@@ -27,6 +29,8 @@
       <button type="submit" class="big-button button-green" id="startButton">
         <span class="button-icon" aria-hidden="true">✓</span><span id="startButtonText">Start call</span>
       </button>
+      <!-- Only for the super admin -->
+      <button type="button" class="big-button button-white" id="watchButton" hidden>Only watch</button>
     </form>
   </main>
 
@@ -42,6 +46,8 @@
         <p class="hint" id="localhostHint" hidden>This page is open as "localhost". The link works only on this computer.</p>
       </div>
     </section>
+
+    <p class="watchers" id="watchers" role="status" hidden></p>
 
     <div class="self-view" id="selfView">
       <video id="selfVideo" autoplay playsinline muted></video>

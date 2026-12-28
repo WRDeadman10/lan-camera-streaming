@@ -85,6 +85,10 @@ const state = {
       { id: 'v1', address: '10.0.0.2', userAgent: '', connectedAt: now, role: 'viewer', name: '<img src=x>', isActiveSender: false, isController: true, isSuperAdmin: false }
     ]
   }],
+  calls: [{
+    id: 'family-abc', startedAt: now - 60000,
+    members: [{ id: 'c1', name: '<b>Asha</b>', media: { hasCamera: true, isMicOn: false, canFlip: true, facing: 'environment' }, address: '10.0.0.4', userAgent: '', connectedAt: now }]
+  }],
   idleConnections: [],
   keptOut: [{ id: 7, roomId: 'dungeon', role: 'sender', name: 'Background screen', address: '10.0.0.3', userAgent: '', expelledAt: now - 60000, lastAttemptAt: now, attempts: 12 }],
   visitors: [{ address: '10.0.0.2', userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/140 Safari/537', page: 'viewer', visits: 1, firstSeenAt: now, lastSeenAt: now }],
@@ -158,6 +162,28 @@ test('killing a room and kicking ask first', () => {
   Array.from(element('adminRooms').querySelectorAll('button')).find((button) => button.dataset.key === 'kick-v1').click();
   element('btnAdminConfirm').click();
   assert.deepEqual(socket.sent[1].payload, { socketId: 'v1' });
+});
+
+test('video calls are shown, joined with their key, and ended or emptied only after a question', async () => {
+  const socket = currentSocket();
+  socket.sent = [];
+  const calls = element('adminCalls');
+  assert.match(calls.textContent, /family-abc.*<b>Asha<\/b>.*back camera, sound off.*10\.0\.0\.4/s);
+  assert.equal(calls.querySelector('b'), null);
+
+  buttonByText('Join call').click();
+  const request = socket.sent.pop();
+  assert.deepEqual([request.eventName, request.payload], ['admin:enter-call', { callId: 'family-abc' }]);
+  request.callback(null, { success: true, callId: 'family-abc', key: 'key-1' });
+  await settle();
+  assert.equal(openedUrls.pop(), '/call?call=family-abc#key=key-1');
+
+  Array.from(calls.querySelectorAll('button')).find((button) => button.dataset.key === 'kick-caller-c1').click();
+  assert.deepEqual(socket.sent, []);
+  element('btnAdminConfirm').click();
+  Array.from(calls.querySelectorAll('button')).find((button) => button.dataset.key === 'end-call-family-abc').click();
+  element('btnAdminConfirm').click();
+  assert.deepEqual(socket.sent.map(({ eventName, payload }) => [eventName, payload]), [['admin:kick-caller', { socketId: 'c1' }], ['admin:end-call', { callId: 'family-abc' }]]);
 });
 
 test('a program that keeps trying is shown and can be let in', () => {

@@ -107,7 +107,8 @@ Version: `package.json` is 1.0.51 (server only; helper and virtual camera stay a
 
 - New: `src/server/call-signaling.js`, `call-links.js`; `src/public/call.html`, `css/call.css`, `js/call.js`, `call-media.js`, `call-peers.js`, `call-texts.js`; `tests/call-signaling.test.js`, `tests/call-client.test.js`.
 - Changed: `signaling.js` (starts the namespace), `server.js` (`/call`), `index.js` and `cli.js` (path of the link secret), `index.html` and `style.css` (card on the hub), `.gitignore`.
-- `npm test`: 749 tests pass. Checked in Chrome with fake cameras only. **Not verified:** real phones, iPhone, different networks. Not released; the exe has not been rebuilt.
+- Super admin: `admin.html`, `admin.js`, `signaling.js` (`admin:enter-call`, `admin:kick-caller`, `admin:end-call`), `visitor-log.js`, `theme-texts.js`.
+- `npm test`: 752 tests pass. Checked in Chrome with fake cameras only. **Not verified:** real phones, iPhone, different networks. Not released; the exe has not been rebuilt.
 - Next recommended: the live checks of P4.36.
 
 ## Modified files (2026-12-28, after 1.0.50: automatic return after a kick)

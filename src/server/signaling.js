@@ -350,6 +350,7 @@ export function setupSignaling(httpServer, config, logger) {
         hosted: Boolean(config.hosted)
       },
       rooms: Array.from(roomManager.rooms, ([roomId, room]) => describeRoomForAdmin(roomId, room)),
+      calls: callSignaling.describeCalls(),
       idleConnections,
       keptOut: expulsionList.listRefused(),
       visitors: config.visitorLog ? config.visitorLog.list() : [],
@@ -411,6 +412,28 @@ export function setupSignaling(httpServer, config, logger) {
       logger.warn(`Super admin ends remote control in room "${roomId}"`);
       recordActivity('control-ended', { roomId });
       return { success: true };
+    },
+    'admin:enter-call': ({ callId }) => {
+      const key = callSignaling.createKey(callId);
+      if (!key) {
+        return { success: false, error: 'This call has ended already.' };
+      }
+      logger.warn(`Super admin enters call "${callId}"`);
+      return { success: true, callId, key };
+    },
+    'admin:kick-caller': ({ socketId }) => {
+      if (!callSignaling.removePerson(socketId)) {
+        return { success: false, error: 'This person has left already.' };
+      }
+      logger.warn(`Super admin removes socket ${socketId} from a call`);
+      return { success: true };
+    },
+    'admin:end-call': ({ callId }) => {
+      if (!callSignaling.endCall(callId)) {
+        return { success: false, error: 'This call has ended already.' };
+      }
+      logger.warn(`Super admin ends call "${callId}"`);
+      return { success: true };
     }
   };
 
@@ -432,6 +455,8 @@ export function setupSignaling(httpServer, config, logger) {
     callLinks: new CallLinks({ secretPath: config.callLinkSecretPath, logger }),
     logger,
     getAddress: (callSocket) => getClientIp(callSocket, config.trustProxy),
+    isSuperAdminToken: (token) => superAdminAuth.isValid(token),
+    recordActivity,
     requestLifetimeMs: config.callRequestLifetimeMs,
     requestCooldownMs: config.callRequestCooldownMs
   });
