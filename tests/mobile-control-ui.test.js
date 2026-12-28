@@ -332,7 +332,7 @@ describe('Mobile Remote Control UI and Interaction Engine Verification', () => {
     assert.deepStrictEqual(dispatchedEvents[0], { type: 'key_tap', code: 'Enter' });
 
     // Dismiss keyboard
-    mobileCtrl.dismissKeyboard();
+    mobileCtrl.closeKeyBar();
     assert.strictEqual(modifierBar.style.display, 'none');
   });
 
@@ -424,7 +424,7 @@ describe('Mobile Remote Control UI and Interaction Engine Verification', () => {
     assert.strictEqual(phone.input.getAttribute('aria-hidden'), 'true');
     phone.controller.openKeyboard();
     assert.strictEqual(phone.input.hasAttribute('aria-hidden'), false);
-    phone.controller.dismissKeyboard();
+    phone.controller.closeKeyBar();
     assert.strictEqual(phone.input.getAttribute('aria-hidden'), 'true');
   });
 
@@ -442,14 +442,14 @@ describe('Mobile Remote Control UI and Interaction Engine Verification', () => {
     turn(phone);
     assert.ok(phone.zoom.scale > 1.2, 'the picture does not shrink to the low area above the keyboard');
     phone.zoom.panBy(10, 0); // moving the view is not zooming
-    phone.controller.dismissKeyboard();
+    phone.controller.closeKeyBar();
     assert.strictEqual(phone.zoom.scale, 1.0);
 
     const zoomed = openPhone();
     zoomed.controller.openKeyboard();
     zoomed.setKeyboardHeight(300);
     zoomed.zoom.setZoom(2.5);
-    zoomed.controller.dismissKeyboard();
+    zoomed.controller.closeKeyBar();
     assert.ok(zoomed.zoom.scale > 2.4);
   });
 
@@ -461,7 +461,7 @@ describe('Mobile Remote Control UI and Interaction Engine Verification', () => {
     phone.zoom.resetZoom();
     phone.setKeyboardHeight(340); // for example the suggestion bar
     assert.strictEqual(phone.zoom.scale, 1.0);
-    phone.controller.dismissKeyboard();
+    phone.controller.closeKeyBar();
     assert.strictEqual(phone.zoom.scale, 1.0);
   });
 
@@ -523,7 +523,7 @@ describe('Mobile Remote Control UI and Interaction Engine Verification', () => {
     assert.strictEqual(phone.events.map((event) => event.text).join(''), text);
   });
 
-  test('the picture stays above the phone keyboard and the layout ends together with the keyboard', async () => {
+  test('the picture stays above the phone keyboard, and the key bar stays when the phone closes the keyboard', async () => {
     const phone = openPhone();
     const { wrapper, input, doc } = phone;
     assert.ok(wrapper.contains(input), 'the focused field is inside the picture, so the browser does not scroll away from it');
@@ -544,9 +544,102 @@ describe('Mobile Remote Control UI and Interaction Engine Verification', () => {
 
     phone.setKeyboardHeight(0); // closed with the button of the phone
     await new Promise((resolve) => setTimeout(resolve, 400));
-    assert.strictEqual(phone.isTyping(), false);
-    assert.strictEqual(doc.getElementById('mobileModifierBar').style.display, 'none');
+    assert.strictEqual(phone.isTyping(), true);
+    assert.strictEqual(doc.getElementById('mobileModifierBar').style.display, 'flex');
+    assert.strictEqual(phone.controller.isKeyboardOpen, false);
     assert.notStrictEqual(doc.activeElement, input, 'the next tap on the keyboard button can open the keyboard again');
+  });
+
+  test('the keyboard button opens the key bar, then the keyboard; the red button closes them in reverse', () => {
+    const phone = openPhone();
+    const press = (id) => phone.doc.getElementById(id).click();
+    const getState = () => ({
+      bar: phone.doc.getElementById('mobileModifierBar').style.display === 'flex',
+      keyboard: phone.doc.activeElement === phone.input
+    });
+    press('btnToolbarKeyboard');
+    assert.deepStrictEqual(getState(), { bar: true, keyboard: false });
+    assert.ok(phone.isTyping(), 'the picture makes room for the key bar');
+    assert.strictEqual(phone.zoom.scale, 1.0, 'the whole picture is visible above the key bar');
+    press('btnToolbarKeyboard');
+    assert.deepStrictEqual(getState(), { bar: true, keyboard: true });
+    phone.setKeyboardHeight(300);
+
+    phone.doc.getElementById('btnModCtrl').click();
+    press('btnDismissKeyboard');
+    assert.deepStrictEqual(getState(), { bar: true, keyboard: false });
+    assert.strictEqual(phone.events.some((event) => event.type === 'key_up'), false, 'Ctrl stays held with its button in view');
+    phone.setKeyboardHeight(0);
+    press('btnDismissKeyboard');
+    assert.deepStrictEqual(getState(), { bar: false, keyboard: false });
+    assert.strictEqual(phone.isTyping(), false);
+    assert.deepStrictEqual(phone.events.at(-1), { type: 'key_up', code: 'ControlLeft' });
+  });
+
+  test('a phone on its side shows the whole picture above the key bar, and a larger one above the keyboard', () => {
+    const phone = openPhone({ containerRect: () => ({ left: 0, top: 0, width: 844, height: 390 }) });
+    phone.window.innerWidth = 844;
+    phone.window.innerHeight = 390;
+    phone.viewport.width = 844;
+    phone.viewport.height = 390;
+    phone.controller.openKeyBar();
+    assert.strictEqual(phone.zoom.scale, 1.0);
+    phone.controller.openKeyboard();
+    phone.setKeyboardHeight(200);
+    assert.ok(phone.zoom.scale > 1.2);
+    phone.controller.hideKeyboard();
+    phone.setKeyboardHeight(0);
+    assert.strictEqual(phone.zoom.scale, 1.0);
+  });
+
+  test('the key bar has Enter, and in the toolbar Hide is first and Disconnect last', () => {
+    const phone = openPhone();
+    phone.controller.openKeyBar();
+    phone.doc.querySelector('#mobileModifierBar [data-special-key="Enter"]').click();
+    assert.deepStrictEqual(phone.events, [{ type: 'key_tap', code: 'Enter' }]);
+    const buttons = [...phone.doc.querySelectorAll('#mobileControlToolbar .toolbar-btn')].map((button) => button.id);
+    assert.strictEqual(buttons[0], 'btnToolbarCollapse');
+    assert.strictEqual(buttons.at(-1), 'btnToolbarExitControl');
+  });
+
+  test('the controls can be dragged, stay on the screen, and a drag presses no button', () => {
+    const phone = openPhone();
+    const { window, doc } = phone;
+    const toolbar = doc.getElementById('mobileControlToolbar');
+    Object.defineProperty(toolbar, 'offsetWidth', { value: 330 });
+    Object.defineProperty(toolbar, 'offsetHeight', { value: 52 });
+    toolbar.getBoundingClientRect = () => ({ left: parseFloat(toolbar.style.left), top: parseFloat(toolbar.style.top) });
+    phone.controller.onControlGranted();
+    assert.deepStrictEqual([toolbar.style.left, toolbar.style.top], ['30px', '8px'], 'at first at the top of the screen');
+
+    const button = doc.getElementById('btnToolbarExitControl');
+    let captures = 0;
+    button.setPointerCapture = () => { captures += 1; };
+    let releases = 0;
+    phone.controller.releaseControl = () => { releases += 1; };
+    const point = (name, clientX, clientY) => {
+      const event = new window.MouseEvent(name, { clientX, clientY, bubbles: true, cancelable: true, detail: 1 });
+      Object.defineProperty(event, 'pointerId', { value: 1 });
+      Object.defineProperty(event, 'isPrimary', { value: true });
+      button.dispatchEvent(event);
+    };
+    point('pointerdown', 40, 30);
+    point('pointermove', 43, 32);
+    point('pointerup', 43, 32);
+    point('click', 43, 32);
+    assert.strictEqual(releases, 1, 'a trembling finger still presses the button');
+
+    point('pointerdown', 40, 30);
+    assert.strictEqual(captures, 2, 'a fast mouse has left the bar before its first move');
+    point('pointermove', 60, 400);
+    point('pointerup', 60, 5000);
+    point('click', 60, 5000);
+    assert.strictEqual(releases, 1);
+    assert.strictEqual(toolbar.style.top, `${844 - 52 - 8}px`);
+
+    phone.setKeyboardHeight(300);
+    assert.strictEqual(toolbar.style.top, `${544 - 52 - 8}px`, 'it stays in the visible part of the page');
+    assert.strictEqual(JSON.parse(window.localStorage.getItem('lancam_controls_position')).y, 1);
   });
 
   test('the picture keeps its size and shows the remote cursor while the keyboard is open', () => {
@@ -560,7 +653,7 @@ describe('Mobile Remote Control UI and Interaction Engine Verification', () => {
     assert.ok(Math.abs(phone.zoom.scale * 390 - pictureWidth) < 1);
     const position = phone.controller._getScreenPosition(0.9, 0.9, phone.wrapper.getBoundingClientRect());
     assert.ok(position.screenRelX > 0 && position.screenRelX < 390 && position.screenRelY > 0 && position.screenRelY < 496);
-    phone.controller.dismissKeyboard();
+    phone.controller.closeKeyBar();
     assert.ok(Math.abs(phone.zoom.scale - 3.0) < 0.01);
   });
 

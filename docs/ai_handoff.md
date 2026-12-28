@@ -52,7 +52,7 @@ The project is feature-complete across all 16 proposed ecosystem phases and veri
 | Video call for older people (ADR-064) | **Implemented and tested in Chrome with fake cameras**, not yet on real phones: page `/call`, up to four people, everybody can ask to turn the camera of somebody else, green OK and red Cancel |
 | Automated tests | `npm test` 311/311 (was 177 pass / 3 fail / 10 cancelled at the start of the audit); `helper-tests.exe` passes; live probe of the helper exe 27/27 (script not in the repo, see "How to test the native sender" for the isolation method) |
 
-Version: `package.json` is 1.0.51 (server only; helper and virtual camera stay at 1.0.50).
+Version: `package.json` is 1.0.52 (server only; helper and virtual camera stay at 1.0.50).
 
 ## Read before implementation
 
@@ -103,12 +103,18 @@ Version: `package.json` is 1.0.51 (server only; helper and virtual camera stay a
   - Verified embedded asset generation with 23 embedded files (`npm run build:assets`).
 - **Not verified:** Live manual end-to-end chat across two physical devices on separate Wi-Fi networks.
 
+## Modified files (2026-12-28: ADR-065 floating remote control buttons)
+
+- New: `src/public/js/floating-bar.js`. Changed: `mobile-control.js` (`openKeyBar`, `openKeyboard`, `hideKeyboard`, `closeKeyBar`), `viewer.html`, `viewer.js` (comment), `style.css`; `tests/mobile-control-ui.test.js`, `tests/viewer-ux.test.js`.
+- `npm test`: 756 tests pass. Checked in Chrome at phone size with a simulated keyboard. **Not verified:** real phones. Released as 1.0.52.
+- Next recommended: the live check of P4.37.
+
 ## Modified files (2026-12-28: ADR-064 video call)
 
 - New: `src/server/call-signaling.js`, `call-links.js`; `src/public/call.html`, `css/call.css`, `js/call.js`, `call-media.js`, `call-peers.js`, `call-texts.js`; `tests/call-signaling.test.js`, `tests/call-client.test.js`.
 - Changed: `signaling.js` (starts the namespace), `server.js` (`/call`), `index.js` and `cli.js` (path of the link secret), `index.html` and `style.css` (card on the hub), `.gitignore`.
 - Super admin: `admin.html`, `admin.js`, `signaling.js` (`admin:enter-call`, `admin:kick-caller`, `admin:end-call`), `visitor-log.js`, `theme-texts.js`.
-- `npm test`: 752 tests pass. Checked in Chrome with fake cameras only. **Not verified:** real phones, iPhone, different networks. Not released; the exe has not been rebuilt.
+- `npm test`: 752 tests pass. Checked in Chrome with fake cameras only. **Not verified:** real phones, iPhone, different networks. Released as 1.0.52.
 - Next recommended: the live checks of P4.36.
 
 ## Modified files (2026-12-28, after 1.0.50: automatic return after a kick)

@@ -502,7 +502,7 @@ flowchart TB
         ZoomEngine[ZoomController\n1x-4x Smooth CSS Transform + Boundary Clamping]
         CoordEngine[control-coords.js\nZoom & Letterbox Aware Matrix]
         CursorOverlay[Adaptive Cursor Overlay\nStable CSS Pixels + Inverse Hotspot Position]
-        Toolbar[Mobile Control Toolbar\nCollapsible Bottom Dock + Modals]
+        Toolbar[Remote Control Toolbar\nFloating Bar + Modals]
         InputLayer[Mobile Keyboard Input Layer\nIME Text + Auxiliary Modifiers + Special Keys]
     end
 
@@ -550,10 +550,10 @@ Coordinate translation maps from mobile viewport client pixels `(clientX, client
 - **Gesture Disambiguation:** Multi-finger pinch gestures are dedicated to zoom and pan, completely suppressing mouse injection events to prevent unintended clicks while navigating.
 
 ### 18.4 Mobile Remote-Control Toolbar & Special Input
-- **Collapsible Bottom Dock:** Modeled on TeamViewer's mobile UI, featuring Exit, Keyboard, Mode Switcher, Shortcuts, Special Keys, Sensitivity Settings, and Collapse/Expand actions.
+- **Floating toolbar (ADR-065):** Hide, Keyboard, Mode Switcher, Shortcuts, Special Keys, Settings and Disconnect. `floating-bar.js` lets it and the round button that replaces it while it is hidden be dragged anywhere, and remembers the place.
 - **Auxiliary Modifier Row:** Positioned above the mobile keyboard with `Shift`, `Ctrl`, `Alt`, and `Win` keys with latching/held visual states.
 - **Special Keys & Shortcuts:** Matrix grid with function keys (`F1`-`F12`), navigation (`Ins`, `Del`, `Home`, `End`, `PgUp`, `PgDn`), arrows, and working shortcuts (`Ctrl+C`, `Ctrl+V`, `Win+PrtScn`, `Win+Tab`, `Ctrl+S`).
-- **Typing layout (ADR-060):** While the phone keyboard is open, `body.control-typing` fits `#videoWrapper` and the key bar into `window.visualViewport`. On touch devices the page, not `#videoWrapper`, is the fullscreen element.
+- **Typing layout (ADR-060, ADR-065):** The keyboard button opens the key bar (`body.control-keys-open`), a second press the phone keyboard (`body.control-keyboard-open`). On touch devices `body.control-typing` fits `#videoWrapper` and the key bar next to each other into `window.visualViewport` for as long as the key bar is open. The page, not `#videoWrapper`, is the fullscreen element there.
 - **Unicode Text Injection:** Typed text is the difference between two states of the input (`diffTypedText()`). An invisible mobile `<input>` captures committed IME text, sending `{"type":"text", "text":"..."}` packets executed via Windows `KEYEVENTF_UNICODE`.
 
 ### 18.5 Mobile Viewport Gesture Isolation & Feed Panning (ADR-040)

@@ -1367,6 +1367,17 @@ With the server on an Oracle VM (`https://lan-camera.duckdns.org`) and the helpe
 - **Left out on purpose:** a button that switches the camera off, chat, effects. Every button more makes the page harder.
 - **Known limits:** nobody is rung: both have to open the link. Four people at most, because every device sends its picture once per person. The page is in English only. A link cannot be withdrawn alone; deleting the secret file ends all links.
 
+## ADR-065 — Remote control buttons like in Microsoft's Android app
+
+**Status:** accepted (2026-12-28); replaces the toolbar at the bottom of ADR-038 and the one-step keyboard of ADR-060
+
+- **Request (owner):** swap Hide and Disconnect; the keyboard button first shows only the row of keys (with Enter), a second press the phone keyboard; the red button closes them in reverse; the row must not cover the picture; the controls float, like in Microsoft's remote desktop app for Android.
+- **Model:** Microsoft documents a connection bar at the top of the screen, in the middle, that can be dragged, with a keyboard button that shows and hides the keyboard. Our bar starts at the same place. It can be dragged anywhere, not only along the top edge, because in fullscreen the window titles of the remote PC are there.
+- **Dragging:** every button of the bar can be used to drag it; a movement of less than 8 px is a press. The place is stored as a share of the free space, so it is valid for the round button, a turned phone and an open keyboard.
+- **Key bar:** the picture ends above it. Without the phone keyboard the whole picture is shown; with it the picture keeps its size as before (ADR-060). Closing the keyboard with the phone's own button leaves the key bar open too. A held Ctrl, Alt, Shift or Win is lifted when the key bar closes, not when the keyboard does.
+- **While the phone keyboard is open** the floating bar is hidden: a phone on its side has less than 200 px left.
+- **Known limits:** in fullscreen with a mouse the key bar covers the lower edge of the picture, because browsers do not allow another size for a fullscreen element. Checked in Chrome with a simulated keyboard, not on a real phone.
+
 ## Open decisions to revisit after the first working stream
 
 - Whether to code-sign the installer and executables (ADR-024).

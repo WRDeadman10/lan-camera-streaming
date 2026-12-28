@@ -449,15 +449,14 @@
     </main>
   </div>
 
-  <!-- Mobile Remote-Control Bottom Toolbar (TeamViewer Style) -->
+  <!-- Floating remote control toolbar: can be dragged, like the connection bar of Microsoft's Android app -->
   <nav class="mobile-control-toolbar" id="mobileControlToolbar" style="display: none;" aria-label="Remote Control Actions">
-    <button type="button" id="btnToolbarExitControl" class="toolbar-btn danger" title="Release Remote Control" aria-label="Release Control">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-        <line x1="18" y1="6" x2="6" y2="18"/>
-        <line x1="6" y1="6" x2="18" y2="18"/>
+    <button type="button" id="btnToolbarCollapse" class="toolbar-btn" title="Hide controls" aria-label="Hide controls">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="6 9 12 15 18 9"/>
       </svg>
     </button>
-    <button type="button" id="btnToolbarKeyboard" class="toolbar-btn" title="On-Screen Keyboard" aria-label="Keyboard">
+    <button type="button" id="btnToolbarKeyboard" class="toolbar-btn" title="Show key bar" aria-label="Show key bar">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <rect x="2" y="4" width="20" height="16" rx="2" ry="2"/>
         <line x1="6" y1="8" x2="6" y2="8"/>
@@ -494,24 +493,27 @@
         <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
       </svg>
     </button>
-    <button type="button" id="btnToolbarCollapse" class="toolbar-btn" title="Collapse Toolbar" aria-label="Collapse Toolbar">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="6 9 12 15 18 9"/>
+    <button type="button" id="btnToolbarExitControl" class="toolbar-btn danger" title="Disconnect Remote Control" aria-label="Disconnect remote control">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="18" y1="6" x2="6" y2="18"/>
+        <line x1="6" y1="6" x2="18" y2="18"/>
       </svg>
     </button>
   </nav>
 
-  <!-- Expand Toolbar Floating Pill -->
-  <button type="button" id="btnToolbarExpand" class="floating-expand-toolbar-pill" style="display: none;" title="Expand Remote Control Toolbar" aria-label="Expand Toolbar">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-      <polyline points="18 15 12 9 6 15"/>
+  <!-- The same place while the toolbar is hidden -->
+  <button type="button" id="btnToolbarExpand" class="floating-controls-btn" style="display: none;" title="Controls" aria-label="Show controls">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="2" y="3" width="20" height="14" rx="2"/>
+      <line x1="8" y1="21" x2="16" y2="21"/>
+      <line x1="12" y1="17" x2="12" y2="21"/>
+      <path d="M9 7l2 6 1.2-2.3L16 10z"/>
     </svg>
-    <span>Controls</span>
   </button>
 
   <!-- Auxiliary Modifier Row & Mobile Keyboard Surface -->
   <div id="mobileModifierBar" class="mobile-modifier-bar" style="display: none;">
-    <button type="button" id="btnDismissKeyboard" class="modifier-key-btn dismiss-btn" title="Dismiss Keyboard" aria-label="Dismiss Keyboard">
+    <button type="button" id="btnDismissKeyboard" class="modifier-key-btn dismiss-btn" title="Hide key bar" aria-label="Hide key bar">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
         <polyline points="6 9 12 15 18 9"/>
       </svg>
@@ -529,6 +531,7 @@
       <button type="button" id="btnModWin" class="modifier-key-btn" aria-pressed="false" title="Windows Key">Win</button>
       <button type="button" class="modifier-key-btn" data-special-key="Delete">Del</button>
     </div>
+    <button type="button" class="modifier-key-btn" data-special-key="Enter">Enter</button>
     <button type="button" id="btnToggleSpecialFromBar" class="modifier-key-btn" title="More Keys">• • •</button>
   </div>
 

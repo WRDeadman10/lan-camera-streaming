@@ -1654,7 +1654,7 @@ function moveControlsToFullscreenHost() {
   }
 }
 
-/** With a mouse the open toolbar would cover the taskbar of the remote PC. */
+/** With a mouse the open toolbar would cover the window titles of the remote PC. */
 function collapseToolbarInDesktopFullscreen() {
   if (isControlActive && mobileRemoteController && keyboardCapture.isFullscreen() && matchesMedia('(hover: hover) and (pointer: fine)')) {
     mobileRemoteController.setToolbarCollapsed(true);

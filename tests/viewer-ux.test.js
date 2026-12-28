@@ -409,13 +409,15 @@ test('losing control is explained in words and unlocks mirror and rotate', async
   assert.equal(element('btnHudFlipH').disabled, false);
 });
 
-test('phone keyboard: the first tap can focus the input, Ctrl plus a letter is a shortcut, dismissing lifts Ctrl', async () => {
+test('phone keyboard: the second tap can focus the input, Ctrl plus a letter is a shortcut, dismissing lifts Ctrl', async () => {
   await takeControl();
   const input = element('mobileKeyboardInput');
   let displayAtFocus = null;
   input.addEventListener('focus', () => {
     displayAtFocus = element('mobileModifierBar').style.display;
   });
+  element('btnToolbarKeyboard').click();
+  assert.equal(displayAtFocus, null, 'the first tap shows the key bar only');
   element('btnToolbarKeyboard').click();
   assert.equal(displayAtFocus, 'flex', 'a hidden input cannot take the focus');
 
@@ -425,6 +427,7 @@ test('phone keyboard: the first tap can focus the input, Ctrl plus a letter is a
   element('btnModCtrl').click();
   input.value += 'c';
   input.dispatchEvent(new window.InputEvent('input', { data: 'c' }));
+  element('btnDismissKeyboard').click();
   element('btnDismissKeyboard').click();
   assert.deepEqual(socket.controlInputs(), [
     { type: 'key_down', code: 'ControlLeft' },

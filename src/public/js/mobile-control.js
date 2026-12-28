@@ -2,12 +2,13 @@
  * @file mobile-control.js
  * Mobile-first remote desktop control engine inspired by TeamViewer mobile application.
  * Manages adaptive cursor overlay, touchpad Mouse mode, direct Touch mode,
- * bottom control toolbar, sheets (modes, shortcuts, special keys, settings),
+ * floating control toolbar, sheets (modes, shortcuts, special keys, settings),
  * virtual keyboard input, and modifier keys.
  * Strictly adheres to AGENTS.md conventions (explicit types, no var, K&R braces).
  */
 
 import { calculateVideoRenderBox, translateScreenCoordinates, getScreenCoordinatesFromNormalized } from './control-coords.js';
+import { FloatingBar } from './floating-bar.js';
 
 // A phone keyboard reports Backspace only while there is something to delete, so invisible characters stand in front of
 // the typed text in the hidden input.
@@ -116,8 +117,10 @@ export class MobileRemoteController {
     this.pendingMoveCoords = null;
     this.hasMoved = false;
 
-    // Typing with the phone keyboard
-    this.isTyping = false;
+    // Key bar and phone keyboard: the keyboard button opens first the one and then the other
+    this.isKeyBarOpen = false;
+    this.isKeyboardOpen = false;
+    this.isTyping = false; // touch device with an open key bar: the picture is above the bar instead of behind it
     this.isComposing = false; // the keyboard still works on the current word
     this.typedValue = TypingPad;
     this.pictureWidth = 0; // width of the whole picture on this screen that is kept while the keyboard opens and closes
@@ -129,6 +132,10 @@ export class MobileRemoteController {
     this.keyboardClosedTimer = null;
 
     this._cacheDomElements();
+    this.floatingBar = new FloatingBar({
+      elements: [this.toolbar, this.btnExpandToolbar].filter(Boolean),
+      getArea: () => this._getFloatingArea()
+    });
     this._bindEvents();
   }
 
@@ -207,11 +214,32 @@ export class MobileRemoteController {
     }
     if (isCollapsed) {
       this.closeAllSheets();
-      this.dismissKeyboard();
+      this.closeKeyBar();
     }
-    // The page keeps space free below its content while the toolbar is open, which moves the video.
-    document.body.classList.toggle('control-toolbar-open', this.isGranted && !isCollapsed);
-    this.updateCursorOverlay(this.normX, this.normY);
+    this.floatingBar.place();
+  }
+
+  /**
+   * Where the floating buttons may be: the visible part of the page above the key bar.
+   * @private
+   * @returns {{ left: number, top: number, width: number, height: number }}
+   */
+  _getFloatingArea() {
+    const { left, top, width, height } = this._getVisibleArea();
+    const barHeight = this.isKeyBarOpen && this.modifierBar ? this.modifierBar.offsetHeight : 0;
+    return { left, top, width, height: height - barHeight };
+  }
+
+  /**
+   * The part of the page that neither the phone keyboard nor a zoom of the browser hides.
+   * @private
+   * @returns {{ left: number, top: number, width: number, height: number }}
+   */
+  _getVisibleArea() {
+    const viewport = window.visualViewport;
+    return viewport
+      ? { left: viewport.offsetLeft, top: viewport.offsetTop, width: viewport.width, height: viewport.height }
+      : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
   }
 
   /**
@@ -221,7 +249,6 @@ export class MobileRemoteController {
     this.isGranted = false;
     this._cancelGesture();
     this.releaseHeldModifiers();
-    document.body.classList.remove('control-toolbar-open');
     if (this.toolbar) {
       this.toolbar.style.display = 'none';
     }
@@ -232,7 +259,7 @@ export class MobileRemoteController {
       this.cursorOverlay.style.display = 'none';
     }
     this.closeAllSheets();
-    this.dismissKeyboard();
+    this.closeKeyBar();
   }
 
   /**
@@ -399,16 +426,82 @@ export class MobileRemoteController {
   }
 
   /**
-   * Open native mobile keyboard by focusing hidden input.
+   * Show the bar with Ctrl, Alt, Enter and so on, without the phone keyboard.
    */
-  openKeyboard() {
+  openKeyBar() {
+    if (this.isKeyBarOpen) {
+      return;
+    }
+    this.isKeyBarOpen = true;
     if (this.modifierBar) {
       this.modifierBar.style.display = 'flex';
     }
-    document.body.classList.add('control-keyboard-open');
+    document.body.classList.add('control-keys-open');
+    this._updateKeyboardButtons();
+    this._updateKeyBarHeight();
     if (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) {
       this._startTypingLayout();
     }
+    this.floatingBar.place();
+  }
+
+  /**
+   * Hide the key bar, and the phone keyboard with it.
+   */
+  closeKeyBar() {
+    this.hideKeyboard();
+    this.releaseHeldModifiers();
+    if (!this.isKeyBarOpen) {
+      return;
+    }
+    this.isKeyBarOpen = false;
+    this._stopTypingLayout();
+    if (this.modifierBar) {
+      this.modifierBar.style.display = 'none';
+    }
+    document.body.classList.remove('control-keys-open');
+    this._updateKeyboardButtons();
+    this.floatingBar.place();
+  }
+
+  /**
+   * Say what the next press of the keyboard button and of the red button does.
+   * @private
+   */
+  _updateKeyboardButtons() {
+    if (this.btnKeyboard) {
+      this.btnKeyboard.classList.toggle('active', this.isKeyBarOpen);
+      const label = this.isKeyboardOpen ? 'Hide keyboard' : (this.isKeyBarOpen ? 'Show keyboard' : 'Show key bar');
+      this.btnKeyboard.title = label;
+      this.btnKeyboard.setAttribute('aria-label', label);
+    }
+    if (this.btnDismissKeyboard) {
+      const label = this.isKeyboardOpen ? 'Hide keyboard' : 'Hide key bar';
+      this.btnDismissKeyboard.title = label;
+      this.btnDismissKeyboard.setAttribute('aria-label', label);
+    }
+  }
+
+  /**
+   * @private
+   * @returns {number}
+   */
+  _updateKeyBarHeight() {
+    const barHeight = this.modifierBar ? this.modifierBar.offsetHeight : 0;
+    document.documentElement.style.setProperty('--key-bar-height', `${barHeight}px`);
+    return barHeight;
+  }
+
+  /**
+   * Open native mobile keyboard by focusing hidden input.
+   */
+  openKeyboard() {
+    this.openKeyBar();
+    this.isKeyboardOpen = true;
+    this.wasKeyboardSeen = false;
+    document.body.classList.add('control-keyboard-open');
+    this._updateKeyboardButtons();
+    this.closeAllSheets();
     if (this.keyboardInput) {
       this._resetTypedText();
       this.keyboardInput.removeAttribute('aria-hidden');
@@ -418,7 +511,7 @@ export class MobileRemoteController {
   }
 
   /**
-   * While the phone keyboard is open, the picture fills the part of the screen above it, with the key bar below.
+   * While the key bar is open, the picture fills the part of the screen above it, and above the phone keyboard as well.
    * @private
    */
   _startTypingLayout() {
@@ -431,7 +524,6 @@ export class MobileRemoteController {
     this.wasPictureFitted = scale <= 1.001;
     this.isTyping = true;
     this.typingSize = '';
-    this.wasKeyboardSeen = false;
     this.closeAllSheets();
     document.body.classList.add('control-typing');
     this._updateTypingLayout();
@@ -445,12 +537,7 @@ export class MobileRemoteController {
       return;
     }
     this.isTyping = false;
-    clearTimeout(this.keyboardClosedTimer);
-    this.keyboardClosedTimer = null;
     document.body.classList.remove('control-typing');
-    if (this.wasPictureFitted) {
-      this.pictureWidth = 0;
-    }
     this._fitPicture();
   }
 
@@ -463,16 +550,13 @@ export class MobileRemoteController {
       return;
     }
     const viewport = window.visualViewport;
-    const visible = viewport
-      ? { left: viewport.offsetLeft, top: viewport.offsetTop, width: viewport.width, height: viewport.height }
-      : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
-    const barHeight = this.modifierBar ? this.modifierBar.offsetHeight : 0;
+    const visible = this._getVisibleArea();
+    const barHeight = this._updateKeyBarHeight();
     const style = document.documentElement.style;
     style.setProperty('--typing-left', `${visible.left}px`);
     style.setProperty('--typing-top', `${visible.top}px`);
     style.setProperty('--typing-width', `${visible.width}px`);
     style.setProperty('--typing-height', `${visible.height}px`);
-    style.setProperty('--typing-bar-height', `${barHeight}px`);
     const size = `${visible.width}x${visible.height - barHeight}`;
     if (size !== this.typingSize) { // when only the page moved, the user's own view of the picture stays
       this.typingSize = size;
@@ -487,12 +571,15 @@ export class MobileRemoteController {
   }
 
   /**
-   * The keyboard can also be closed with the phone's own button, which leaves the focus in the hidden input. Without this
-   * the key bar would stay, and the keyboard button could not open the keyboard again.
+   * The keyboard can also be closed with the phone's own button, which leaves the focus in the hidden input. Without this the
+   * keyboard button could not open the keyboard again.
    * @private
    * @param {VisualViewport} viewport
    */
   _watchKeyboardClosing(viewport) {
+    if (!this.isKeyboardOpen) {
+      return;
+    }
     const pageHeight = Math.max(window.innerHeight, document.documentElement.clientHeight);
     const isKeyboardOpen = pageHeight - viewport.height * viewport.scale > MinKeyboardHeightPx;
     if (isKeyboardOpen) {
@@ -500,13 +587,13 @@ export class MobileRemoteController {
       clearTimeout(this.keyboardClosedTimer);
       this.keyboardClosedTimer = null;
     } else if (this.wasKeyboardSeen && this.keyboardClosedTimer === null) {
-      this.keyboardClosedTimer = setTimeout(() => this.dismissKeyboard(), KeyboardClosedDelayMs);
+      this.keyboardClosedTimer = setTimeout(() => this.hideKeyboard(), KeyboardClosedDelayMs);
     }
   }
 
   /**
-   * Keep the picture as large as it was when the area around it changes, and the remote cursor visible: that is where the
-   * user clicked before typing.
+   * Above the key bar the whole picture is shown, unless the user zoomed. The phone keyboard leaves too little space for
+   * that: the picture stays as large as it was, and the remote cursor visible, because the user clicked there before typing.
    * @private
    */
   _fitPicture() {
@@ -514,7 +601,8 @@ export class MobileRemoteController {
     const box = this._getPictureBox(rect);
     if (this.zoomController && box.width > 0) {
       this.isFittingPicture = true;
-      const scale = this.pictureWidth / box.width;
+      const isWholePicture = this.wasPictureFitted && !this.isKeyboardOpen;
+      const scale = isWholePicture ? 1.0 : this.pictureWidth / box.width;
       this.zoomController.setZoom(scale < 1.1 ? 1.0 : scale);
       this._panToCursor(rect, box);
       this.handledScale = this.zoomController.scale;
@@ -547,19 +635,24 @@ export class MobileRemoteController {
   }
 
   /**
-   * Dismiss mobile keyboard and auxiliary bar.
+   * Hide the phone keyboard; the key bar stays.
    */
-  dismissKeyboard() {
-    this.releaseHeldModifiers();
-    this._stopTypingLayout();
+  hideKeyboard() {
+    if (!this.isKeyboardOpen) {
+      return;
+    }
+    this.isKeyboardOpen = false; // first, because blur() reports back here
+    clearTimeout(this.keyboardClosedTimer);
+    this.keyboardClosedTimer = null;
     if (this.keyboardInput) {
       this.keyboardInput.blur();
       this.keyboardInput.setAttribute('aria-hidden', 'true');
     }
-    if (this.modifierBar) {
-      this.modifierBar.style.display = 'none';
-    }
     document.body.classList.remove('control-keyboard-open');
+    this._updateKeyboardButtons();
+    this.typingSize = ''; // the picture is fitted anew even when the size of the page is the same
+    this._updateTypingLayout();
+    this.floatingBar.place();
   }
 
   /**
@@ -568,7 +661,7 @@ export class MobileRemoteController {
    * @returns {boolean} true when the focus has to stay where it is
    */
   keepKeyboardOnClick() {
-    if (!this.isTyping) {
+    if (!this.isTyping || !this.isKeyboardOpen) {
       return false;
     }
     this._resetTypedText();
@@ -756,8 +849,12 @@ export class MobileRemoteController {
     });
 
     if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', () => this._updateTypingLayout());
-      window.visualViewport.addEventListener('scroll', () => this._updateTypingLayout());
+      const followViewport = () => {
+        this._updateTypingLayout();
+        this.floatingBar.place();
+      };
+      window.visualViewport.addEventListener('resize', followViewport);
+      window.visualViewport.addEventListener('scroll', followViewport);
     }
 
     if (this.videoElement) {
@@ -859,13 +956,23 @@ export class MobileRemoteController {
 
     if (this.btnKeyboard) {
       this.btnKeyboard.addEventListener('click', () => {
-        this.openKeyboard();
+        if (!this.isKeyBarOpen) {
+          this.openKeyBar();
+        } else if (!this.isKeyboardOpen) {
+          this.openKeyboard();
+        } else {
+          this.hideKeyboard();
+        }
       });
     }
 
     if (this.btnDismissKeyboard) {
       this.btnDismissKeyboard.addEventListener('click', () => {
-        this.dismissKeyboard();
+        if (this.isKeyboardOpen) {
+          this.hideKeyboard();
+        } else {
+          this.closeKeyBar();
+        }
       });
     }
 
@@ -909,11 +1016,10 @@ export class MobileRemoteController {
       this.btnModeTouch.addEventListener('click', () => this.setMode('touch'));
     }
 
-    // A tap on the key bar, a sheet or the zoom buttons must not take the focus from the hidden input: that closes the
+    // A tap on the key bar, the toolbar, a sheet or the zoom buttons must not take the focus from the hidden input: that closes the
     // phone keyboard.
     document.addEventListener('mousedown', (e) => {
-      const isKeyboardOpen = document.body.classList.contains('control-keyboard-open');
-      if (isKeyboardOpen && e.target.closest('#mobileModifierBar, .control-bottom-sheet, .floating-zoom-controls, .app-toast-container') && !e.target.closest('input')) {
+      if (this.isKeyBarOpen && e.target.closest('#mobileModifierBar, #mobileControlToolbar, .control-bottom-sheet, .floating-zoom-controls, .app-toast-container') && !e.target.closest('input')) {
         e.preventDefault();
       }
     });
@@ -1035,9 +1141,7 @@ export class MobileRemoteController {
 
     this.keyboardInput.addEventListener('blur', () => {
       this.isComposing = false;
-      if (this.isTyping) {
-        this.dismissKeyboard(); // "Done" above the iPhone keyboard, or a tap on something else
-      }
+      this.hideKeyboard(); // "Done" above the iPhone keyboard, or a tap on something else
     });
 
     // Text is only added at the end. Some keyboards can move the text cursor (long press on the space bar).

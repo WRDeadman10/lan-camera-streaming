@@ -805,3 +805,10 @@ Board: `docs/kanban.md`.
 - [ ] Live check through different networks (needs TURN when the direct way is blocked).
 - [ ] Decide: other languages for the page and the voice.
 - [ ] Decide: ringing when the page is closed (needs an installed web app with push messages).
+
+### P4.37 — Remote control buttons like in Microsoft's Android app (ADR-065)
+
+- [x] Floating toolbar and round button that can be dragged; Hide first, Disconnect last.
+- [x] Keyboard button: key bar, then keyboard; red button in reverse; Enter in the key bar; the picture ends above the key bar.
+- [x] Tests: `tests/mobile-control-ui.test.js`, `tests/viewer-ux.test.js`.
+- [ ] Live check on a real Android phone and iPhone: two-step keyboard, dragging, phone on its side.
