@@ -1,0 +1,388 @@
+/*
+ * Video call. Made for people who seldom use a phone: large text, large buttons, and one colour per action, so that a
+ * helper can say "press the blue button". Green always means yes. The house themes do not apply here, because the
+ * colours must be the ones that people name.
+ */
+:root {
+  --green: #15803d;
+  --red: #c81e1e;
+  --blue: #1d4ed8;
+  --yellow: #facc15;
+  --orange: #c2410c;
+  --purple: #7e22ce;
+  --ground: #0b0f14;
+  --panel: #18202a;
+  --text: #ffffff;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html, body {
+  height: 100%;
+  background: var(--ground);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 20px;
+  line-height: 1.35;
+}
+
+button {
+  border: 0;
+  border-radius: 16px;
+  color: #ffffff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+button:focus-visible, input:focus-visible {
+  outline: 5px solid #ffffff;
+  outline-offset: 3px;
+}
+
+button:disabled {
+  background: #475569;
+  color: #ffffff;
+  cursor: default;
+}
+
+.button-green { background: var(--green); }
+.button-red { background: var(--red); }
+.button-blue { background: var(--blue); }
+.button-yellow { background: var(--yellow); color: #111111; }
+.button-orange { background: var(--orange); }
+.button-purple { background: var(--purple); }
+.button-white { background: #ffffff; color: #111111; }
+
+.hint {
+  font-size: 0.85rem;
+  color: #cbd5e1;
+}
+
+/* Start */
+.start-screen {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.start-form {
+  width: 100%;
+  max-width: 480px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.start-form h1 {
+  font-size: 2.2rem;
+  text-align: center;
+}
+
+.start-form label {
+  display: block;
+  font-weight: 700;
+}
+
+.start-form input {
+  width: 100%;
+  padding: 16px;
+  border: 3px solid #94a3b8;
+  border-radius: 14px;
+  background: #ffffff;
+  color: #111111;
+  font: inherit;
+  font-size: 1.2rem;
+}
+
+.start-message {
+  padding: 16px;
+  border-radius: 14px;
+  background: #ffffff;
+  color: #111111;
+}
+
+.big-button {
+  width: 100%;
+  min-height: 84px;
+  padding: 14px 20px;
+  font-size: 1.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+/* Call */
+.call-screen {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.notice {
+  position: absolute;
+  z-index: 3;
+  top: calc(10px + env(safe-area-inset-top));
+  left: 10px;
+  right: 10px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: #ffffff;
+  color: #111111;
+  font-weight: 700;
+  text-align: center;
+}
+
+.stage {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  gap: 6px;
+  grid-template-columns: 1fr;
+  grid-auto-rows: minmax(0, 1fr);
+}
+
+.waiting {
+  align-self: center;
+  justify-self: center;
+  width: 100%;
+  max-width: 480px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  text-align: center;
+}
+
+.waiting-title {
+  font-size: 1.7rem;
+  font-weight: 700;
+}
+
+.person {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--panel);
+}
+
+.person video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.person-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  font-size: 1.3rem;
+  text-align: center;
+  background: rgba(11, 15, 20, 0.75);
+}
+
+.person-bar {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.person-name {
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.75);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.person-bar button {
+  min-height: 60px;
+  padding: 10px 18px;
+  overflow-wrap: anywhere;
+}
+
+/* Always visible while somebody watches without a picture of their own */
+.watchers {
+  padding: 10px 14px;
+  background: #ffffff;
+  color: #111111;
+  font-weight: 700;
+  text-align: center;
+}
+
+.self-view {
+  position: absolute;
+  z-index: 2;
+  top: calc(10px + env(safe-area-inset-top));
+  right: 10px;
+  width: clamp(96px, 24vw, 200px);
+  border: 3px solid #ffffff;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--panel);
+}
+
+.notice:not([hidden]) ~ .self-view {
+  top: calc(100px + env(safe-area-inset-top));
+}
+
+.self-view video {
+  display: block;
+  width: 100%;
+  max-height: 32vh;
+  object-fit: cover;
+}
+
+/* People know their own face from the mirror. The others see the picture the right way round. */
+.self-view.is-mirrored video {
+  transform: scaleX(-1);
+}
+
+.self-label {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.75);
+  font-size: 0.8rem;
+}
+
+.controls {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
+}
+
+.control {
+  min-height: 92px;
+  padding: 8px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  line-height: 1.15;
+}
+
+.button-icon {
+  font-size: 1.7rem;
+  line-height: 1;
+}
+
+#hangUpButton .button-icon {
+  transform: rotate(135deg);
+}
+
+/* Question */
+.question {
+  position: fixed;
+  z-index: 10;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 20px;
+  padding: 20px;
+  background: var(--ground);
+  text-align: center;
+  overflow-y: auto;
+}
+
+.question h2 {
+  font-size: 2rem;
+  overflow-wrap: anywhere;
+}
+
+.question p {
+  font-size: 1.35rem;
+  overflow-wrap: anywhere;
+}
+
+.question-buttons {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 28px;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.answer {
+  min-height: 150px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.answer-icon {
+  font-size: 2.6rem;
+  line-height: 1;
+}
+
+.answer-text {
+  font-size: 2rem;
+}
+
+.answer-colour {
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+@media (min-width: 700px) {
+  .stage[data-people="2"], .stage[data-people="3"], .stage[data-people="4"] {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .question-buttons {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-height: 480px) {
+  html, body {
+    font-size: 17px;
+  }
+
+  .control {
+    min-height: 60px;
+    flex-direction: row;
+  }
+
+  .question {
+    gap: 10px;
+    padding: 10px;
+  }
+
+  .question-buttons {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .answer {
+    min-height: 110px;
+  }
+}

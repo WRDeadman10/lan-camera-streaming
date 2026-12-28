@@ -14,6 +14,8 @@ const PageNames = new Map([
   ['/sender.html', 'sender'],
   ['/viewer', 'viewer'],
   ['/viewer.html', 'viewer'],
+  ['/call', 'call'],
+  ['/call.html', 'call'],
   ['/admin', 'admin'],
   ['/admin.html', 'admin']
 ]);

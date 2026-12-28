@@ -79,6 +79,7 @@ copy .env.example .env
 Review the variables in `.env`:
 - `PORT`: HTTP port (default `3000`).
 - `ACCESS_PIN`: Security PIN required by sender and viewer to join rooms (default `123456`).
+- `CALL_LINK_SECRET_FILE`: Where the secret of the video call links is stored. Default: `%LOCALAPPDATA%\LanCamera\call-link-secret` on Windows, `.call-link-secret` in the working directory elsewhere. Deleting it ends all links.
 - `SUPER_ADMIN_PASSWORD`: Password of the super admin page `/admin` (role "Lord Voldemort"), at least 8 characters. Empty (default) switches the role off.
 - `LOG_LEVEL`: Logging verbosity (`info`, `debug`, `warn`, `error`).
 - `STUN_SERVERS`: Comma-separated STUN server URLs for ICE candidate discovery.
@@ -231,6 +232,24 @@ Open the viewer on the PC at `http://localhost:3000/viewer`. If the phone cannot
 ---
 
 ---
+
+## Video call for older people
+
+Open `/call`, enter your name and the PIN, press the green button, then **Send link to family**. Everybody else opens the link and presses the green button; they need no PIN. Up to four people can take part.
+
+| Colour | Button |
+|---|---|
+| Green | Start the call, or **OK** to a question |
+| Red | Hang up, or **Cancel** a question |
+| Blue | Turn my camera |
+| Yellow | My sound on or off |
+| Orange | Turn the camera of somebody else (that person is asked first) |
+| Purple | Ask somebody to turn the sound on |
+
+- Phones allow the camera only on an `https://` link (Scenario B, or a certificate).
+- The link stays valid, so it can be put on the home screen of a phone. Whoever has it can join, so send it only to your family.
+- The super admin (`/admin`) sees every call and can join, watch, remove people or end it. Everybody in the call is told while the super admin is there.
+- Nobody is rung: both sides have to open the link. In different networks a TURN server may be needed (`TURN_SERVERS`).
 
 ## Connecting a receiver (any language, any engine)
 

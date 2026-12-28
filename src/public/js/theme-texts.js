@@ -224,6 +224,7 @@ export const WizardTexts = {
   '{0} joined "{1}"': '{0} entered "{1}"',
   '{0} was removed from "{1}"': '{0} was banished from "{1}"',
   'The room "{0}" was closed by the super admin': 'The {room} "{0}" was destroyed',
+  'The video call "{0}" was ended by the super admin': 'The Dark Lord ended the video call "{0}"',
   'The super admin logged in': 'The Dark Lord returned',
   'Login with a wrong password': 'Somebody tried a wrong incantation',
   'Sender page': '{sender} page',

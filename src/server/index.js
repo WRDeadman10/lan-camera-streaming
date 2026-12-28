@@ -8,9 +8,11 @@ import { Logger } from './logger.js';
 import { createServer } from './server.js';
 import { setupSignaling } from './signaling.js';
 import { MjpegStreamer } from './mjpeg-streamer.js';
+import { resolveCallLinkSecretPath } from './call-links.js';
 
 loadEnvFile(null, { createIfMissing: false });
 const config = loadConfig();
+config.callLinkSecretPath = resolveCallLinkSecretPath();
 const logger = new Logger(config.logLevel);
 
 // A long-running server must log a stray rejected promise instead of dying silently or hiding it.

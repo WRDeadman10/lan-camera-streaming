@@ -340,3 +340,73 @@ test('logout ends the session for every tab that uses it', async () => {
     assert.equal(refused.data.code, 'AUTH_REQUIRED');
   });
 });
+
+test('the super admin sees every call, joins a full one visibly, removes people and ends it', async () => {
+  await withServer({ SUPER_ADMIN_PASSWORD: Password }, async ({ connect, connectAdmin }) => {
+    const media = { hasCamera: true, isMicOn: true, canFlip: true, facing: 'user' };
+    const people = [];
+    for (const name of ['Asha', 'Ravi', 'Meena', 'Dev']) {
+      const person = connect('/call');
+      await nextEvent(person, 'connect');
+      assert.equal((await ask(person, 'call:join', { callId: 'family', pin: Pin, name, media })).success, true);
+      people.push(person);
+    }
+    const [asha, ravi] = people;
+
+    const { admin, token, state } = await connectAdmin();
+    assert.equal(state.calls.length, 1);
+    assert.deepEqual(state.calls[0].members.map(({ id, name }) => [id, name]).slice(0, 2), [[asha.id, 'Asha'], [ravi.id, 'Ravi']]);
+    assert.ok(state.calls[0].members[0].address);
+    assert.equal(JSON.stringify(state.calls).includes('clientId'), false);
+    assert.ok(state.activity.some((entry) => entry.type === 'call-joined' && entry.name === 'Asha'));
+
+    assert.equal((await ask(admin, 'admin:enter-call', { callId: 'nothing' })).success, false);
+    const { key } = await ask(admin, 'admin:enter-call', { callId: 'family' });
+    const impostor = connect('/call');
+    await nextEvent(impostor, 'connect');
+    const watch = { callId: 'family', key, name: 'Somebody', isWatching: true };
+    assert.equal((await ask(impostor, 'call:join', { ...watch, adminToken: 'forged' })).code, 'CALL_FULL');
+
+    const lord = connect('/call');
+    await nextEvent(lord, 'connect');
+    const seen = nextEvent(asha, 'call:joined');
+    const joined = await ask(lord, 'call:join', { ...watch, adminToken: token });
+    assert.equal(joined.success, true);
+    assert.equal(joined.participants.length, 4);
+    const { id, name, isSuperAdmin, isWatching } = await seen;
+    assert.deepEqual({ id, name, isSuperAdmin, isWatching }, { id: lord.id, name: 'Lord Voldemort', isSuperAdmin: true, isWatching: true });
+
+    const question = nextEvent(asha, 'call:request');
+    const askedBy = await ask(lord, 'call:ask', { targetId: asha.id, kind: 'flip-camera' });
+    assert.equal((await question).requestId, askedBy.requestId, 'the camera is turned by its owner, also for the super admin');
+
+    const removed = nextEvent(ravi, 'call:expelled');
+    assert.equal((await ask(admin, 'admin:kick-caller', { socketId: ravi.id })).success, true);
+    assert.deepEqual(await removed, { reason: 'removed' });
+    assert.equal((await ask(admin, 'admin:kick-caller', { socketId: ravi.id })).success, false);
+    assert.equal((await ask(impostor, 'call:join', { ...watch, adminToken: 'forged' })).participants.length, 4);
+
+    const forbidden = await Promise.race([ask(asha, 'admin:end-call', { callId: 'family' }), new Promise((resolve) => setTimeout(() => resolve('ignored'), 100))]);
+    assert.equal(forbidden, 'ignored');
+
+    const ended = Promise.all([asha, lord].map((person) => nextEvent(person, 'call:expelled')));
+    const emptied = nextEvent(admin, 'admin:state', ({ calls }) => calls.length === 0);
+    assert.equal((await ask(admin, 'admin:end-call', { callId: 'family' })).success, true);
+    assert.deepEqual(await ended, [{ reason: 'ended' }, { reason: 'ended' }]);
+    assert.ok((await emptied).activity.some((entry) => entry.type === 'call-ended'));
+  });
+});
+
+test('a normal person cannot hide by claiming to be only watching', async () => {
+  await withServer({ SUPER_ADMIN_PASSWORD: Password }, async ({ connect }) => {
+    const [asha, ravi] = [connect('/call'), connect('/call')];
+    await Promise.all([nextEvent(asha, 'connect'), nextEvent(ravi, 'connect')]);
+    await ask(asha, 'call:join', { callId: 'family', pin: Pin, name: 'Asha' });
+    const seen = nextEvent(asha, 'call:joined');
+    await ask(ravi, 'call:join', { callId: 'family', pin: Pin, name: 'Ravi', isWatching: true, isSuperAdmin: true });
+    const person = await seen;
+    assert.equal(person.name, 'Ravi');
+    assert.equal(person.isWatching, undefined);
+    assert.equal(person.isSuperAdmin, undefined);
+  });
+});

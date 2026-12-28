@@ -11,6 +11,7 @@ import { spawn, execSync } from 'node:child_process';
 import qrcodeTerminal from 'qrcode-terminal';
 
 import { loadConfig, loadEnvFile } from './config.js';
+import { resolveCallLinkSecretPath } from './call-links.js';
 import { Logger } from './logger.js';
 import { createServer } from './server.js';
 import { setupSignaling } from './signaling.js';
@@ -149,6 +150,7 @@ async function main() {
   const isLocalMode = cliOptions.localOnly || (!cliOptions.useZrok && !process.env.ZROK_TOKEN);
 
   const config = loadConfig();
+  config.callLinkSecretPath = resolveCallLinkSecretPath();
   const logger = new Logger(config.logLevel);
 
   const mjpegStreamer = new MjpegStreamer();
