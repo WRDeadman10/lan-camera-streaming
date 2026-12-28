@@ -1541,6 +1541,24 @@ details[open] > .collapsible-summary::after {
   background-color: rgba(var(--rgb-blue), 0.05);
 }
 
+.role-call {
+  border-left: 4px solid var(--accent-cyan);
+}
+
+.role-call:hover {
+  border-color: var(--accent-cyan);
+  background-color: rgba(var(--rgb-cyan), 0.05);
+}
+
+.role-call .role-icon-box {
+  background: rgba(var(--rgb-cyan), 0.12);
+  color: var(--accent-cyan);
+}
+
+.role-call .role-tag {
+  color: var(--accent-cyan);
+}
+
 .role-admin {
   border-left: 4px solid var(--tone-admin);
   background-image: linear-gradient(100deg, rgba(var(--rgb-admin), 0.12), transparent);

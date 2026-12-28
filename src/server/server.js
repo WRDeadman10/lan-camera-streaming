@@ -749,7 +749,7 @@ export function createServer(config, logger) {
   }
 
   // Route handler for pages and fallback for embedded static assets
-  app.get(['/', '/sender', '/viewer', '/admin', '*'], (req, res, next) => {
+  app.get(['/', '/sender', '/viewer', '/admin', '/call', '*'], (req, res, next) => {
     let reqPath = req.path;
     if (reqPath === '/') {
       reqPath = '/index.html';
@@ -759,6 +759,8 @@ export function createServer(config, logger) {
       reqPath = '/viewer.html';
     } else if (reqPath === '/admin') {
       reqPath = '/admin.html';
+    } else if (reqPath === '/call') {
+      reqPath = '/call.html';
     }
 
     if (publicDir && !reqPath.includes('\0')) {

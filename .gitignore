@@ -6,6 +6,7 @@ package-lock.json.log
 .env
 .env.local
 .env.*.local
+.call-link-secret
 *.pem
 *.key
 *.crt

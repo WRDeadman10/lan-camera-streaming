@@ -789,3 +789,13 @@ flowchart LR
 - **Helper:** `ServiceHost::UpdateLoop`; service control code 128 asks for a check; `InUseMarker` is held while there are viewers or recent input. `HELPER_VERSION` (CMake) is the version of the exe.
 - **Camera:** `lancam-setup.exe --update`, scheduled task "LAN Phone Camera Update" (SYSTEM; signed-in users may start it). The installed version is `DisplayVersion` of the installer.
 - **Making a release:** the version in `package.json` (or `LANCAM_VERSION`), the installer and the tag must be the same, so change the version before building. File names: `control-helper-setup.exe`, `lan-camera-setupv<version>.exe`. The release must be marked as the latest one.
+
+## 30. Video Call (ADR-064)
+
+- **Files:** `src/server/call-signaling.js` (namespace `/call`), `src/server/call-links.js` (keys of the links); `src/public/call.html`, `css/call.css`, `js/call.js` (page), `js/call-media.js` (camera and microphone), `js/call-peers.js` (connections), `js/call-texts.js` (sentences).
+- **Link:** `/call?call=<name>#key=<key>`. The secret is in `CALL_LINK_SECRET_FILE`, or `%LOCALAPPDATA%\LanCamera\call-link-secret`, or `.call-link-secret` in the working directory (Linux). It is created with the first call. Keep it when the server moves, otherwise all links end.
+- **Joining:** `call:join { callId, key | pin, clientId, name, media }`. The answer has `selfId`, `key` and `participants`. Wrong PINs count in the same `AccessPinGuard` as the HTTP routes. A page that comes back with the same `clientId` replaces its old connection.
+- **Connections:** a mesh of `WebRtcPeer`. Whoever joins later makes the offer, and only that side tries again after a failure. `attempt` is in every `call:signal`, so late messages of an earlier attempt are ignored. Another camera is sent with `replaceTrack()`.
+- **Questions:** `call:ask { targetId, kind }` (`flip-camera` or `unmute`) -> `call:request` to that person -> `call:answer { requestId, isAccepted }` -> the page does it -> `call:answer-done { requestId, isDone }`. The asking person receives `call:request-result` with `accepted`, `done`, `failed`, `declined`, `expired`, `cancelled` or `left`.
+- **Turning a camera:** the camera in use is stopped first, because most phones cannot open two at once. If the other one fails, the first is opened again.
+- **Testing in Chrome:** the second camera of `--use-fake-device-for-media-stream` never arrives over WebRTC (also without this app). Use `device-count=3` and hide it.

@@ -13,6 +13,8 @@ import { AccessPinGuard } from './access-pin-guard.js';
 import { SuperAdminAuth, SuperAdminName, setupSuperAdmin } from './super-admin.js';
 import { ExpulsionList } from './expulsion-list.js';
 import { getAppVersion } from './version.js';
+import { CallLinks } from './call-links.js';
+import { setupCallSignaling } from './call-signaling.js';
 
 // A relayed clipboard chunk is up to ~44 KB. When the target connection already holds more unsent packets than this (the
 // engine.io write buffer that tunnel:frame inspects as well) the peer is too slow and the next chunk is dropped instead of
@@ -422,6 +424,19 @@ export function setupSignaling(httpServer, config, logger) {
   });
   if (httpServer && typeof httpServer.on === 'function') {
     httpServer.on('close', superAdmin.stop);
+  }
+
+  const callSignaling = setupCallSignaling(io, {
+    accessPin: config.accessPin,
+    accessPinGuard,
+    callLinks: new CallLinks({ secretPath: config.callLinkSecretPath, logger }),
+    logger,
+    getAddress: (callSocket) => getClientIp(callSocket, config.trustProxy),
+    requestLifetimeMs: config.callRequestLifetimeMs,
+    requestCooldownMs: config.callRequestCooldownMs
+  });
+  if (httpServer && typeof httpServer.on === 'function') {
+    httpServer.on('close', callSignaling.stop);
   }
 
   const isVcamBridged = (roomId) => Boolean(config.hasLocalVcamBridge && config.hasLocalVcamBridge(roomId));

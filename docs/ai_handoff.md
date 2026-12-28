@@ -49,6 +49,7 @@ The project is feature-complete across all 16 proposed ecosystem phases and veri
 | Comprehensive UX Audit & Polish (ADR-048) | **Delivered**: Dual overlay error alert routing with shake animation, Enter key submission, connecting/starting loading states, universal toast system, shutter flash effect, backdrop/Escape modal dismissal, accessible :focus-visible rings, 36px mobile HUD touch targets; 254/254 tests passing |
 | Native Screen Service stream hand-over + receiver keyboard capture (ADR-050) | **Fixed and verified against a real Chrome viewer** (isolated sender, 1920x1080 H.264): DTLS stack upgraded, single stream owner lock, config sync, join retry, SYSTEM-side `tscon` broker, DXGI multi-adapter capture, viewer Keyboard Lock + fullscreen indicator. Real `tscon` transfer and fullscreen Keyboard Lock in desktop Chrome **not** verified live |
 | Hosted (Oracle) topology + full audit (ADR-051, ADR-052) | **Delivered and tested, not yet verified on the real VM.** The sender page reaches the helper directly on the user's PC (`helper-transport.js`), the server never dials a helper unless `ENABLE_CONTROL_BRIDGE=true`; `HOSTED=true` mode; helper gated by Host/Origin allow-list with a native consent dialog; ~25 server/browser/helper defects fixed (path traversal, control credential bypass, rate limit, room switching, double input, leaks). Board: `docs/kanban.md`; operations: `docs/deployment.md` |
+| Video call for older people (ADR-064) | **Implemented and tested in Chrome with fake cameras**, not yet on real phones: page `/call`, up to four people, everybody can ask to turn the camera of somebody else, green OK and red Cancel |
 | Automated tests | `npm test` 311/311 (was 177 pass / 3 fail / 10 cancelled at the start of the audit); `helper-tests.exe` passes; live probe of the helper exe 27/27 (script not in the repo, see "How to test the native sender" for the isolation method) |
 
 Version: `package.json` is 1.0.51 (server only; helper and virtual camera stay at 1.0.50).
@@ -101,6 +102,13 @@ Version: `package.json` is 1.0.51 (server only; helper and virtual camera stay a
   - Verified 21/21 chat test suite passing (`tests/chat-signaling.test.js` and `tests/chat-ui.test.js`).
   - Verified embedded asset generation with 23 embedded files (`npm run build:assets`).
 - **Not verified:** Live manual end-to-end chat across two physical devices on separate Wi-Fi networks.
+
+## Modified files (2026-12-28: ADR-064 video call)
+
+- New: `src/server/call-signaling.js`, `call-links.js`; `src/public/call.html`, `css/call.css`, `js/call.js`, `call-media.js`, `call-peers.js`, `call-texts.js`; `tests/call-signaling.test.js`, `tests/call-client.test.js`.
+- Changed: `signaling.js` (starts the namespace), `server.js` (`/call`), `index.js` and `cli.js` (path of the link secret), `index.html` and `style.css` (card on the hub), `.gitignore`.
+- `npm test`: 749 tests pass. Checked in Chrome with fake cameras only. **Not verified:** real phones, iPhone, different networks. Not released; the exe has not been rebuilt.
+- Next recommended: the live checks of P4.36.
 
 ## Modified files (2026-12-28, after 1.0.50: automatic return after a kick)
 

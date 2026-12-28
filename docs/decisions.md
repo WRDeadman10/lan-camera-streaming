@@ -1352,6 +1352,20 @@ With the server on an Oracle VM (`https://lan-camera.duckdns.org`) and the helpe
 - **Switch off:** `AutoUpdate` = 0 (DWORD) in `HKLM\SOFTWARE\LanCameraRemoteControl` or `HKLM\SOFTWARE\LanCamera`. Log: `update\update.log` in the program folder.
 - **Known limits:** versions without the updater have to be replaced by hand once. A helper installed for one user only (old installers) has no service; the new installer puts it into Program Files.
 
+## ADR-064 — Video call for older people
+
+**Status:** accepted (2026-12-28)
+
+- **Request (owner):** a video call like WhatsApp for people who do not know how to use one. Everybody can turn the camera of everybody else; the owner of the camera is asked first, with OK and Cancel in clear colours, so that a helper can say "press the green button".
+- **Own page and own namespace:** `/call` and the Socket.IO namespace `/call`. A camera room has one sender and many viewers; in a call everybody is both, and nothing of rooms, remote control or chat applies.
+- **Consent:** turning the own camera works at once. Turning the camera of somebody else only sends a question. The camera changes in the browser of the person who was asked, after that person pressed OK. No answer within 30 seconds, a lost connection or a cancelled question counts as no. There is deliberately no "always allow".
+- **No pestering:** one question at a time per person, and 5 seconds pause after a no.
+- **Colours:** one colour per action (green yes/start, red no/hang up, blue own camera, yellow own sound, orange the camera of somebody else, purple ask for sound). The question covers the page, so there is only one green and one red button then. The colour is also written on both buttons, for people who cannot tell them apart. The house themes do not apply to this page.
+- **Links instead of PINs:** the access PIN opens every room, so it must not be in a link that is passed around. A call link has its own key (HMAC of the call name with a secret of this server) behind the "#", which browsers do not send to servers. It stays valid, so it can be an icon on the home screen. Rejected: one-time links (a new one for every call) and the PIN in the link.
+- **Also added:** the question is read aloud, "Ask for sound" when somebody is muted by accident, large text and buttons, "Call again" after hanging up, reconnecting by itself, the screen stays on.
+- **Left out on purpose:** a button that switches the camera off, chat, effects. Every button more makes the page harder.
+- **Known limits:** nobody is rung: both have to open the link. Four people at most, because every device sends its picture once per person. The page is in English only. The super admin page does not show calls. A link cannot be withdrawn alone; deleting the secret file ends all links.
+
 ## Open decisions to revisit after the first working stream
 
 - Whether to code-sign the installer and executables (ADR-024).

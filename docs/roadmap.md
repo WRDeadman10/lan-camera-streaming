@@ -335,3 +335,10 @@ Tasks:
 - [x] P2: Suppress 9 inactive icon controls on sender by hiding `#senderVideoHud` until capture starts.
 - [x] P2: Eliminate Flip Camera duplication by keeping labelled setup button before capture and HUD button while live.
 - [x] Automated Test Coverage: 254 tests passing across 26 test suites (`tests/ux-improvements.test.js`).
+
+## Phase 25 — Video Call for Older People (ADR-064) [Implemented, live check on phones open]
+
+**Objective:** People who seldom use a phone can take part in a video call, and a helper can guide them by the colours of the buttons.
+
+- [x] Call page, consent before a camera is turned by somebody else, links with their own key.
+- [ ] Live check on real phones and through different networks; see P4.36 in `tasks.md`.

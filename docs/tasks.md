@@ -792,3 +792,14 @@ Board: `docs/kanban.md`.
 - [ ] Mobile composition text (`insertCompositionText`) on a real phone; `touchcancel` handling; keyboard-capture unload guard (audit items 15).
 - [ ] Decide: random default room id and no prefilled PIN on hosted servers; TURN credentials from `/api/config`; PIN in URLs.
 - [ ] Driver TLS on a port other than 443 (`lancam://` needs a `tls` flag; vcam submodule).
+
+### P4.36 — Video call for older people (ADR-064)
+
+- [x] Namespace `/call`: joining with PIN or link key, four people, relay inside the call only, questions with a time limit (`tests/call-signaling.test.js`).
+- [x] Page `/call`: own and other camera, sound, hang up, question with green OK and red Cancel, reading aloud, reconnecting (`tests/call-client.test.js`).
+- [x] Card on the hub page.
+- [x] Checked in Chrome with fake cameras: two and three people, OK, Cancel, own flip, asking for sound, restart of the server.
+- [ ] Live check on real phones (Android Chrome and iPhone Safari): front and back camera, sound without echo while the question is read aloud, incoming phone call during a video call.
+- [ ] Live check through different networks (needs TURN when the direct way is blocked).
+- [ ] Decide: other languages for the page and the voice.
+- [ ] Decide: ringing when the page is closed (needs an installed web app with push messages).

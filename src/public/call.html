@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="classic">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Video Call</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="apple-touch-icon" href="/favicon.png">
+  <link rel="stylesheet" href="/css/call.css">
+</head>
+<body>
+  <!-- Before the call, and again after it -->
+  <main class="start-screen" id="startScreen">
+    <form class="start-form" id="startForm">
+      <h1 id="startTitle">Video Call</h1>
+      <p class="start-message" id="startMessage" role="alert" hidden></p>
+
+      <label for="nameInput">Your name</label>
+      <input type="text" id="nameInput" maxlength="40" autocomplete="name">
+
+      <div id="pinGroup" hidden>
+        <label for="pinInput">PIN</label>
+        <input type="password" id="pinInput" maxlength="64" autocomplete="off">
+        <p class="hint">Only the first person needs the PIN. Everybody else opens the link that you send.</p>
+      </div>
+
+      <button type="submit" class="big-button button-green" id="startButton">
+        <span class="button-icon" aria-hidden="true">✓</span><span id="startButtonText">Start call</span>
+      </button>
+    </form>
+  </main>
+
+  <!-- During the call -->
+  <main class="call-screen" id="callScreen" hidden>
+    <div class="notice" id="notice" role="status" aria-live="polite" hidden></div>
+
+    <section class="stage" id="stage" aria-label="People in the call">
+      <div class="waiting" id="waiting">
+        <p class="waiting-title">Waiting for the others</p>
+        <p>Stay on this page. The picture appears by itself.</p>
+        <button type="button" class="big-button button-white" id="inviteButton">Send link to family</button>
+        <p class="hint" id="localhostHint" hidden>This page is open as "localhost". The link works only on this computer.</p>
+      </div>
+    </section>
+
+    <div class="self-view" id="selfView">
+      <video id="selfVideo" autoplay playsinline muted></video>
+      <span class="self-label">You</span>
+    </div>
+
+    <nav class="controls" aria-label="My buttons">
+      <button type="button" class="control button-blue" id="flipButton">
+        <span class="button-icon" aria-hidden="true">🔄</span><span>Turn my camera</span>
+      </button>
+      <button type="button" class="control button-yellow" id="micButton" aria-pressed="false">
+        <span class="button-icon" id="micIcon" aria-hidden="true">🎤</span><span id="micText">Sound is on</span>
+      </button>
+      <button type="button" class="control button-red" id="hangUpButton">
+        <span class="button-icon" aria-hidden="true">📞</span><span>Hang up</span>
+      </button>
+    </nav>
+  </main>
+
+  <!-- The question of somebody else. It covers everything, so there is exactly one green and one red button. -->
+  <div class="question" id="question" role="alertdialog" aria-modal="true" aria-labelledby="questionTitle" aria-describedby="questionDetail" hidden>
+    <h2 id="questionTitle"></h2>
+    <p id="questionDetail"></p>
+    <div class="question-buttons">
+      <button type="button" class="answer button-green" id="acceptButton">
+        <span class="answer-icon" aria-hidden="true">✓</span><span class="answer-text">OK</span><span class="answer-colour">green button</span>
+      </button>
+      <button type="button" class="answer button-red" id="declineButton">
+        <span class="answer-icon" aria-hidden="true">✕</span><span class="answer-text">Cancel</span><span class="answer-colour">red button</span>
+      </button>
+    </div>
+  </div>
+
+  <script src="/vendor/socket.io.js"></script>
+  <script type="module" src="/js/call.js"></script>
+</body>
+</html>
