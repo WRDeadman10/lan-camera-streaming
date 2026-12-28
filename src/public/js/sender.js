@@ -421,6 +421,7 @@ function rememberSenderToken(roomId, token) {
 
 // Join refusals that a retry can never fix. Retrying a wrong PIN every 3 s also locked out everyone behind the same address.
 const PermanentJoinErrors = new Map([
+  ['EXPELLED', themeText('The super admin removed you from this room.')],
   ['SENDER_BUSY', themeText('Another sender is already streaming in this room. It can be a page on another device, or the background screen service of a PC, which shows no window. Stop it there, or use a different Room ID.')],
   ['INVALID_PIN', themeText('Wrong access PIN. Correct it and press Start again.')],
   ['INVALID_ROOM_ID', themeText('Invalid Room ID. Use 3-32 letters, digits, "-" or "_".')],
@@ -3062,7 +3063,7 @@ if (viewerPeers.size > 0) {
 
   // A stored token means this tab already owned the room: replace its former connection if the server still lists it.
   const canReclaimRoom = Boolean(activeSenderToken);
-  socket.emit('room:join', { roomId, role, pin, mediaMode: currentMediaMode, reconnect: canReclaimRoom, senderToken: activeSenderToken, displayName: getChatManager().username }, async (response) => {
+  socket.emit('room:join', { roomId, role, pin, mediaMode: currentMediaMode, reconnect: canReclaimRoom, senderToken: activeSenderToken, displayName: getChatManager().username, isManual: true }, async (response) => {
     if (!isCurrentSession(generation)) {
       return; // stopped before the answer arrived; stopSession() has already left the room
     }

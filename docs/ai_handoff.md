@@ -51,7 +51,7 @@ The project is feature-complete across all 16 proposed ecosystem phases and veri
 | Hosted (Oracle) topology + full audit (ADR-051, ADR-052) | **Delivered and tested, not yet verified on the real VM.** The sender page reaches the helper directly on the user's PC (`helper-transport.js`), the server never dials a helper unless `ENABLE_CONTROL_BRIDGE=true`; `HOSTED=true` mode; helper gated by Host/Origin allow-list with a native consent dialog; ~25 server/browser/helper defects fixed (path traversal, control credential bypass, rate limit, room switching, double input, leaks). Board: `docs/kanban.md`; operations: `docs/deployment.md` |
 | Automated tests | `npm test` 311/311 (was 177 pass / 3 fail / 10 cancelled at the start of the audit); `helper-tests.exe` passes; live probe of the helper exe 27/27 (script not in the repo, see "How to test the native sender" for the isolation method) |
 
-Version: `package.json` is 1.0.50.
+Version: `package.json` is 1.0.51 (server only; helper and virtual camera stay at 1.0.50).
 
 ## Read before implementation
 
@@ -101,6 +101,11 @@ Version: `package.json` is 1.0.50.
   - Verified 21/21 chat test suite passing (`tests/chat-signaling.test.js` and `tests/chat-ui.test.js`).
   - Verified embedded asset generation with 23 embedded files (`npm run build:assets`).
 - **Not verified:** Live manual end-to-end chat across two physical devices on separate Wi-Fi networks.
+
+## Modified files (2026-12-28, after 1.0.50: automatic return after a kick)
+
+- `src/server/expulsion-list.js` (new), `signaling.js`, `sender.js`, `viewer.js`, `admin.html`, `admin.js`; `tests/super-admin.test.js`, `tests/admin-page.test.js`. See ADR-061.
+- Released as 1.0.51 (server only). Next recommended: deploy it to the hosted server.
 
 ## Modified files (2026-12-28: ADR-063 automatic updates)
 

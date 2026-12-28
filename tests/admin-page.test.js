@@ -86,6 +86,7 @@ const state = {
     ]
   }],
   idleConnections: [],
+  keptOut: [{ id: 7, roomId: 'dungeon', role: 'sender', name: 'Background screen', address: '10.0.0.3', userAgent: '', expelledAt: now - 60000, lastAttemptAt: now, attempts: 12 }],
   visitors: [{ address: '10.0.0.2', userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/140 Safari/537', page: 'viewer', visits: 1, firstSeenAt: now, lastSeenAt: now }],
   activity: [{ type: 'joined', at: now, roomId: 'dungeon', role: 'viewer', name: 'Draco', address: '10.0.0.2' }]
 };
@@ -157,6 +158,14 @@ test('killing a room and kicking ask first', () => {
   Array.from(element('adminRooms').querySelectorAll('button')).find((button) => button.dataset.key === 'kick-v1').click();
   element('btnAdminConfirm').click();
   assert.deepEqual(socket.sent[1].payload, { socketId: 'v1' });
+});
+
+test('a program that keeps trying is shown and can be let in', () => {
+  currentSocket().sent = [];
+  assert.equal(element('adminKeptOutCard').hidden, false);
+  assert.match(element('adminKeptOut').textContent, /Background screen.*12 attempts/);
+  buttonByText('Let in').click();
+  assert.deepEqual(currentSocket().sent.map(({ eventName, payload }) => [eventName, payload]), [['admin:let-in', { id: 7 }]]);
 });
 
 test('an expired session returns to the gate and forgets the token', () => {

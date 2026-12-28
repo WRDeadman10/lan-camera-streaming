@@ -772,6 +772,7 @@ flowchart LR
 - **Page -> server (acknowledged with `{ success, error }`):** `admin:enter-room { roomId }` (answer has `mediaMode` and `accessPin`), `admin:kick { socketId }`, `admin:close-room { roomId }`, `admin:end-control { roomId }`; `admin:logout` without an answer. The token is checked again for every action.
 - **Default namespace:** `room:join` takes an optional `adminToken`. A valid one gives the fixed name and `isSuperAdmin` in `room:participants`; it never replaces the PIN. `room:expelled { reason: 'kicked' | 'room-closed', roomId }` comes before the server closes the connection; clients must not reconnect by themselves then.
 - **Closing a room** also ends its MJPEG and RTSP readers.
+- **Automatic return:** `room:join` with `isManual: true` means that a person asked for it. Without it, a removed member that is back within 15 seconds gets `code: 'EXPELLED'`. `admin:state.keptOut` lists those that keep trying; `admin:let-in { id }` lets one in.
 
 ## 28. Themes (ADR-062)
 

@@ -11,6 +11,7 @@ import { ControlBridge } from './control-bridge.js';
 import { ClipboardRateLimiter, validateClipboardMessage } from './clipboard-relay.js';
 import { AccessPinGuard } from './access-pin-guard.js';
 import { SuperAdminAuth, SuperAdminName, setupSuperAdmin } from './super-admin.js';
+import { ExpulsionList } from './expulsion-list.js';
 import { getAppVersion } from './version.js';
 
 // A relayed clipboard chunk is up to ~44 KB. When the target connection already holds more unsent packets than this (the
@@ -121,6 +122,7 @@ export function setupSignaling(httpServer, config, logger) {
   // Super admin page (docs/architecture.md section 27)
   const superAdminAuth = new SuperAdminAuth(config.superAdminPassword || '', logger);
   const superAdminSockets = new Set(); // sockets of rooms the super admin entered
+  const expulsionList = new ExpulsionList();
   const recentActivity = []; // newest first
   const MaxActivityEntries = 100;
 
@@ -270,6 +272,9 @@ export function setupSignaling(httpServer, config, logger) {
       endControlLease(membership.roomId, 'expelled'); // a lost connection would keep the lease for the grace period
     }
     target.data.isExpelled = true;
+    if (membership) {
+      expulsionList.add(describeIdentity(target, membership.roomId, membership.role));
+    }
     target.emit('room:expelled', { reason, roomId: membership ? membership.roomId : null });
     if (membership && membership.role === 'sender') {
       // The background screen service of a PC knows only this event; it stops and does not come back by itself.
@@ -277,6 +282,12 @@ export function setupSignaling(httpServer, config, logger) {
     }
     target.disconnect(true);
     return true;
+  }
+
+  /** Who a connection is, also after it was closed and opened again. */
+  function describeIdentity(memberSocket, roomId, role) {
+    const { address, userAgent } = describeConnection(memberSocket.id);
+    return { roomId, role: role === 'viewer' ? 'viewer' : 'sender', name: participantNames.get(memberSocket.id) || '', address, userAgent };
   }
 
   function describeConnection(socketId) {
@@ -338,12 +349,21 @@ export function setupSignaling(httpServer, config, logger) {
       },
       rooms: Array.from(roomManager.rooms, ([roomId, room]) => describeRoomForAdmin(roomId, room)),
       idleConnections,
+      keptOut: expulsionList.listRefused(),
       visitors: config.visitorLog ? config.visitorLog.list() : [],
       activity: recentActivity
     };
   }
 
   const adminActions = {
+    'admin:let-in': ({ id }) => {
+      const entry = expulsionList.release(id);
+      if (!entry) {
+        return { success: false, error: 'It has stopped trying already.' };
+      }
+      logger.warn(`Super admin lets "${entry.name || entry.role}" join room "${entry.roomId}" again`);
+      return { success: true };
+    },
     'admin:enter-room': ({ roomId }) => {
       const room = roomManager.getRoom(roomId);
       if (!room) {
@@ -498,6 +518,19 @@ export function setupSignaling(httpServer, config, logger) {
           superAdminSockets.add(socket.id);
         } else {
           superAdminSockets.delete(socket.id);
+        }
+
+        // Only a correct PIN gets this answer; a wrong one is refused and counted below as always.
+        const isPinCorrect = roomManager.validatePin(pin);
+        const expulsion = isPinCorrect && !superAdminSockets.has(socket.id)
+          ? expulsionList.checkJoin(describeIdentity(socket, roomId, role === 'webrtc-receiver' ? 'viewer' : role), payload.isManual === true)
+          : { isRefused: false };
+        if (expulsion.isRefused) {
+          if (expulsion.isFirstAttempt) {
+            logger.warn(`Keeping ${role} "${participantNames.get(socket.id) || 'without a name'}" out of room "${roomId}": it was removed and joins again by itself`);
+          }
+          if (typeof callback === 'function') callback({ success: false, error: 'The super admin removed you from this room.', code: 'EXPELLED' });
+          return;
         }
 
         let shouldReconnect = Boolean(reconnect);

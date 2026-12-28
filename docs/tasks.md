@@ -732,6 +732,7 @@ Decision: **ADR-025**.
 ### P4.33 — Super Admin (ADR-061)
 - [x] Role "Lord Voldemort" on the hub, password gate and admin page (`/admin`): rooms, members, idle connections, visitors, activity.
 - [x] Enter a room, end remote control, throw somebody out, close a room (`tests/super-admin.test.js`, `tests/admin-page.test.js`).
+- [x] Old helpers that join again by themselves stay out after a kick (checked with helpers 1.0.47 and 1.0.50).
 - [ ] Set `SUPER_ADMIN_PASSWORD` on the hosted server and check `/admin` there over HTTPS.
 - [ ] Check closing a room with a real phone camera and with the background screen service of a PC.
 

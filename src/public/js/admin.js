@@ -234,6 +234,15 @@ function buildRoomCard(room, now) {
   return card;
 }
 
+function buildKeptOutRow(entry, now) {
+  return buildPersonRow({
+    title: entry.name || describeDevice(entry.userAgent),
+    tags: [createTag(themeText(entry.role === 'sender' ? 'Sender' : 'Viewer'), `roster-tag-${entry.role}`)],
+    details: [`"${entry.roomId}"`, describeDevice(entry.userAgent), entry.address, `${entry.attempts} attempts since ${formatDuration(now - entry.expelledAt)}`],
+    button: createButton(`let-in-${entry.id}`, 'Let in', 'btn-secondary', () => sendAction('admin:let-in', { id: entry.id }))
+  });
+}
+
 function buildIdleRow(connection, now) {
   return buildPersonRow({
     title: describeDevice(connection.userAgent),
@@ -289,7 +298,7 @@ function renderSection(containerId, elements, emptyText) {
 }
 
 function renderState(state) {
-  const { server, rooms, idleConnections, visitors, activity } = state;
+  const { server, rooms, idleConnections, keptOut, visitors, activity } = state;
   const members = rooms.flatMap((room) => room.members);
   const stats = [
     [themeText('Rooms'), rooms.length],
@@ -310,6 +319,9 @@ function renderState(state) {
   document.getElementById('adminIdleCount').textContent = String(idleConnections.length);
   document.getElementById('adminVisitorCount').textContent = String(visitors.length);
   renderSection('adminRooms', rooms.map((room) => buildRoomCard(room, server.now)), themeText('No room is open. One appears here as soon as somebody starts streaming or joins.'));
+  document.getElementById('adminKeptOutCard').hidden = keptOut.length === 0;
+  document.getElementById('adminKeptOutCount').textContent = String(keptOut.length);
+  renderSection('adminKeptOut', keptOut.map((entry) => buildKeptOutRow(entry, server.now)), 'Nobody.');
   renderSection('adminIdle', idleConnections.map((connection) => buildIdleRow(connection, server.now)), 'Nobody.');
   renderSection('adminVisitors', visitors.map((visitor) => buildVisitorRow(visitor, server.now)), 'Nobody yet.');
   renderSection('adminActivity', activity.map((entry) => buildActivityRow(entry, server.now)), 'Nothing yet.');

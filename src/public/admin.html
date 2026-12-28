@@ -63,6 +63,14 @@
       </section>
 
       <aside class="admin-side" aria-label="Visitors and activity">
+        <section class="card" id="adminKeptOutCard" aria-labelledby="adminKeptOutTitle" hidden>
+          <div class="card-header">
+            <h2 class="card-title" id="adminKeptOutTitle">Kept out</h2>
+            <span class="roster-count" id="adminKeptOutCount">0</span>
+          </div>
+          <p class="card-desc">Removed, but these programs keep trying to join by themselves.</p>
+          <div class="admin-list" id="adminKeptOut"></div>
+        </section>
         <section class="card" aria-labelledby="adminIdleTitle">
           <div class="card-header">
             <h2 class="card-title" id="adminIdleTitle">In no room</h2>

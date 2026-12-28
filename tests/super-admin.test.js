@@ -7,6 +7,7 @@ import { createServer } from '../src/server/server.js';
 import { setupSignaling } from '../src/server/signaling.js';
 import { SuperAdminAuth } from '../src/server/super-admin.js';
 import { VisitorLog } from '../src/server/visitor-log.js';
+import { ExpulsionList } from '../src/server/expulsion-list.js';
 
 const Password = 'test-incantation';
 const Pin = 'testpass';
@@ -160,6 +161,110 @@ test('kick removes one member and tells the page why; the others stay', async ()
     assert.equal(activity.some((entry) => entry.name === 'Draco' && entry.type === 'left'), false);
     assert.equal(sender.connected, true);
     assert.equal((await ask(admin, 'admin:kick', { socketId: 'unknown' })).success, false);
+  });
+});
+
+test('only somebody who comes back by himself is kept out, and only while he keeps trying', () => {
+  let now = 0;
+  const list = new ExpulsionList(() => now);
+  const member = { roomId: 'dungeon', role: 'sender', name: 'Background screen', address: '10.0.0.1', userAgent: '' };
+  const isRefused = (isManual = false, other = {}) => list.checkJoin({ ...member, ...other }, isManual).isRefused;
+
+  assert.equal(isRefused(), false, 'nobody was removed yet');
+  list.add(member);
+  now = 1000;
+  assert.equal(isRefused(false, { roomId: 'tower' }), false, 'other rooms are open');
+  assert.equal(isRefused(false, { name: 'Severus' }), false, 'somebody else behind the same address');
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    assert.equal(isRefused(), true);
+    now += 15000;
+  }
+  assert.equal(list.listRefused()[0].attempts, 100);
+  now += 61000;
+  assert.equal(isRefused(), false, 'it was quiet for a minute, so somebody started it again');
+
+  list.add(member);
+  now += 20000;
+  assert.equal(isRefused(), false, 'the first attempt after a while comes from a person');
+
+  list.add(member);
+  now += 1000;
+  assert.equal(isRefused(), true);
+  assert.equal(isRefused(true), false, 'a person pressed the button');
+
+  list.add(member);
+  assert.equal(isRefused(), true);
+  assert.equal(list.release(list.listRefused()[0].id).name, 'Background screen');
+  assert.equal(isRefused(), false);
+  assert.equal(list.release(99), null);
+});
+
+/** Behaves like a control helper up to 1.0.47: it ignores why it was removed and joins again after a second. */
+function connectStubbornSender(url, roomId, retryMs) {
+  const sender = Client(url, { forceNew: true, reconnection: false, extraHeaders: { 'user-agent': '' } });
+  sender.answers = [];
+  let timer = null;
+  const join = () => sender.emit('room:join', { roomId, role: 'sender', pin: Pin, displayName: 'Background screen' }, (answer) => {
+    sender.answers.push(answer);
+    if (!answer.success) {
+      timer = setTimeout(join, retryMs);
+    }
+  });
+  sender.on('connect', join);
+  sender.on('disconnect', () => {
+    timer = setTimeout(() => sender.connect(), retryMs);
+  });
+  sender.end = () => {
+    clearTimeout(timer);
+    sender.off();
+    sender.disconnect();
+  };
+  return sender;
+}
+
+test('a program that joins again by itself stays out after a kick and after closing the room', async () => {
+  for (const [eventName, getPayload] of [['admin:kick', (room) => ({ socketId: room.members[0].id })], ['admin:close-room', (room) => ({ roomId: room.id })]]) {
+    await withServer({ SUPER_ADMIN_PASSWORD: Password }, async ({ url, connectAdmin }) => {
+      const { admin } = await connectAdmin();
+      const appeared = nextEvent(admin, 'admin:state', (state) => state.rooms.length === 1);
+      const sender = connectStubbornSender(url, 'dungeon', 50);
+      try {
+        const { rooms } = await appeared;
+        const gone = nextEvent(admin, 'admin:state', (state) => state.rooms.length === 0);
+        assert.equal((await ask(admin, eventName, getPayload(rooms[0]))).success, true);
+        await gone;
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        assert.ok(sender.answers.length > 3, 'it keeps trying');
+        assert.deepEqual(new Set(sender.answers.slice(1).map((answer) => answer.code)), new Set(['EXPELLED']), eventName);
+      } finally {
+        sender.end();
+      }
+    });
+  }
+});
+
+test('the super admin sees who keeps trying and can let it in; a person may join again at once', async () => {
+  await withServer({ SUPER_ADMIN_PASSWORD: Password }, async ({ url, connectMember, connectAdmin }) => {
+    const viewer = await connectMember({ roomId: 'dungeon', role: 'viewer', displayName: 'Draco' });
+    const { admin } = await connectAdmin();
+    const inRoom = nextEvent(admin, 'admin:state', (state) => state.rooms[0] && state.rooms[0].members.length === 2);
+    const sender = connectStubbornSender(url, 'dungeon', 50);
+    try {
+      const { rooms } = await inRoom;
+      const tries = nextEvent(admin, 'admin:state', (state) => state.keptOut.length === 1);
+      await ask(admin, 'admin:kick', { socketId: rooms[0].members.find((member) => member.role === 'sender').id });
+      const [entry] = (await tries).keptOut;
+      assert.equal(entry.name, 'Background screen');
+      const back = nextEvent(admin, 'admin:state', (state) => state.rooms[0].members.length === 2);
+      assert.equal((await ask(admin, 'admin:let-in', { id: entry.id })).success, true);
+      await back;
+      assert.equal((await ask(admin, 'admin:let-in', { id: entry.id })).success, false);
+
+      await ask(admin, 'admin:kick', { socketId: viewer.id });
+      await connectMember({ roomId: 'dungeon', role: 'viewer', displayName: 'Draco', isManual: true });
+    } finally {
+      sender.end();
+    }
   });
 });
 

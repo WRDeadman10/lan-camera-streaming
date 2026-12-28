@@ -205,6 +205,7 @@ export const WizardTexts = {
   'Rooms': '{Room}s',
   'Senders': '{sender}s',
   'In no room': 'Wandering the corridors',
+  'Kept out': 'Azkaban',
   'Connected, but in no room.': 'Connected, but in no {room}.',
   'Visitors': 'Marauder\'s Map',
   'Activity': 'Pensieve',

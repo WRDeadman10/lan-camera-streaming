@@ -3951,6 +3951,7 @@ button.header-link {
 }
 
 .admin-gate[hidden],
+.admin-side .card[hidden],
 .admin-workspace[hidden] {
   display: none;
 }

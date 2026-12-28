@@ -567,7 +567,7 @@ async function fetchIceServers() {
 }
 
 function isTerminalJoinRefusal(code) {
-  return code === 'INVALID_PIN' || code === 'MODE_MISMATCH';
+  return code === 'INVALID_PIN' || code === 'MODE_MISMATCH' || code === 'EXPELLED';
 }
 
 /** Explain a refused join next to the form and put the user where the wrong value can be changed. */
@@ -581,6 +581,8 @@ function showJoinRefusal(code, message) {
       pinField.focus();
       pinField.select(); // focus() on the already focused field fires no event
     }
+  } else if (code === 'EXPELLED') {
+    showViewerError(themeText('The super admin removed you from this room.'));
   } else if (code === 'MODE_MISMATCH') {
     const advancedSection = document.getElementById('overlayAdvancedSection');
     if (advancedSection) {
@@ -670,7 +672,7 @@ async function joinRoom() {
   resumableControllerToken = null;
 
   // Without a deadline a connection that dropped at this moment left the button on "Connecting..." for good.
-  socket.timeout(JoinTimeoutMs).emit('room:join', { roomId, role: 'viewer', pin, mediaMode: currentMediaMode, displayName: getChatManager().username, adminToken: getSuperAdminToken() }, async (timeoutError, response) => {
+  socket.timeout(JoinTimeoutMs).emit('room:join', { roomId, role: 'viewer', pin, mediaMode: currentMediaMode, displayName: getChatManager().username, adminToken: getSuperAdminToken(), isManual: true }, async (timeoutError, response) => {
     if (timeoutError || !response || !response.success) {
       const code = !timeoutError && response ? response.code : null;
       const errMsg = !timeoutError && response ? response.error : 'The server did not answer. Check the connection and try again.';
@@ -779,7 +781,7 @@ function rejoinRoomAsViewer() {
       if (isTerminalJoinRefusal(code)) {
         // Asking again can never work, and wrong PINs count towards the lockout of everyone behind this address.
         logDiagnostic(`[AutoReconnect] Rejoin refused: ${errMsg}.`, 'WARN');
-        if (isWebRtcConnected()) {
+        if (isWebRtcConnected() && code !== 'EXPELLED') {
           updateStatus('live', themeText('Live Feed'));
           startStatsPolling();
           resumableControllerToken = null;
