@@ -172,6 +172,7 @@ test('the phone stops uploading while a viewer page feeds the virtual camera and
   const baseUrl = `http://127.0.0.1:${httpServer.address().port}`;
   const phone = Client(baseUrl);
   const consumer = new AbortController();
+  let driverStream = null; // kept until the end: a forgotten response is garbage collected, which closes the stream
   const demands = [];
   phone.on('mjpeg:demand', ({ active }) => demands.push(active));
   const until = async (count) => {
@@ -187,7 +188,7 @@ test('the phone stops uploading while a viewer page feeds the virtual camera and
 
   try {
     await phone.emitWithAck('room:join', { roomId: 'bridge-room', role: 'sender', pin: 'bridge123' });
-    await fetch(`${baseUrl}/stream/bridge-room?pin=bridge123`, { signal: consumer.signal });
+    driverStream = await fetch(`${baseUrl}/stream/bridge-room?pin=bridge123`, { signal: consumer.signal });
     await until(1);
     assert.deepEqual(demands, [true], 'only the driver is connected: the phone uploads');
 
@@ -199,6 +200,7 @@ test('the phone stops uploading while a viewer page feeds the virtual camera and
 
     await until(3);
     assert.deepEqual(demands, [true, false, true], 'the page went silent: the phone uploads again');
+    assert.equal(driverStream.status, 200);
   } finally {
     consumer.abort();
     phone.disconnect();
